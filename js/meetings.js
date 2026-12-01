@@ -299,9 +299,47 @@ async function deleteMeeting(id) {
 // RENDU
 // ─────────────────────────────────────────────────────────
 
+const EXTRA_YEARS_KEY = 'rx_meeting_extra_years';
+
+function getExtraYears() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(EXTRA_YEARS_KEY) || '[]');
+    return Array.isArray(arr) ? arr.map(Number).filter(Number.isInteger) : [];
+  } catch { return []; }
+}
+
+function rememberYear(y) {
+  if (!Number.isInteger(y)) return;
+  try {
+    const set = new Set(getExtraYears());
+    set.add(y);
+    localStorage.setItem(EXTRA_YEARS_KEY, JSON.stringify([...set]));
+  } catch { /* stockage indisponible */ }
+}
+
+function getYearList() {
+  const currentYear = new Date().getFullYear();
+  const set = new Set([currentYear - 1, currentYear, currentYear + 1, filterYear, ...getExtraYears()]);
+  return [...set].filter(Number.isInteger).sort((a, b) => b - a);
+}
+
+// Ajoute l'année au select si absente puis la sélectionne
+function ensureYearOption(selectId, year) {
+  const sel = document.getElementById(selectId);
+  if (!sel || !Number.isInteger(year)) return;
+  if (![...sel.options].some(o => o.value === String(year))) {
+    const opt = document.createElement('option');
+    opt.value = String(year);
+    opt.textContent = String(year);
+    const before = [...sel.options].find(o => parseInt(o.value) < year);
+    sel.insertBefore(opt, before || null);
+  }
+  sel.value = String(year);
+}
+
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = getYearList();
 
   const view = document.getElementById('view-meetings');
   view.innerHTML = `
@@ -699,7 +737,7 @@ function openAdd() {
   document.getElementById('mtg-modal-title').textContent = 'Créer un meeting';
   document.getElementById('mtg-date').value     = new Date().toISOString().split('T')[0];
   document.getElementById('mtg-location').value = '';
-  document.getElementById('mtg-year').value     = String(filterYear);
+  ensureYearOption('mtg-year', filterYear);
 
   // Tout cocher par défaut
   document.querySelectorAll('#mtg-cat-grid input[type=checkbox]')
@@ -724,7 +762,7 @@ function openEdit(id) {
   document.getElementById('mtg-modal-title').textContent = 'Modifier le meeting';
   document.getElementById('mtg-date').value     = m.date     || '';
   document.getElementById('mtg-location').value = m.location || '';
-  document.getElementById('mtg-year').value     = String(m.year);
+  ensureYearOption('mtg-year', m.year);
 
   // Cocher les catégories du meeting
   document.querySelectorAll('#mtg-cat-grid input[type=checkbox]').forEach(cb => {
@@ -773,6 +811,7 @@ async function onSave() {
   btn.textContent = '⏳ Enregistrement…';
 
   const id = await saveMeeting(data);
+  if (id) rememberYear(year);
 
   btn.disabled = false;
   btn.textContent = '💾 Enregistrer';
@@ -833,6 +872,12 @@ function bindEvents() {
 
   document.getElementById('mtg-modal-save')
     ?.addEventListener('click', onSave);
+
+  // La saison suit l'année de la date saisie (ajoutée au select si besoin)
+  document.getElementById('mtg-date')?.addEventListener('change', e => {
+    const y = parseInt((e.target.value || '').slice(0, 4));
+    if (y >= 1900 && y <= 2100) ensureYearOption('mtg-year', y);
+  });
 
   document.getElementById('mtg-filter-year')?.addEventListener('change', e => {
     filterYear = parseInt(e.target.value);
