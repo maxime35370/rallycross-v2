@@ -71,7 +71,7 @@ service cloud.firestore {
         validString(request.resource.data.lastName, 50) &&
         request.resource.data.carNumber is int && request.resource.data.carNumber >= 1 &&
         validString(request.resource.data.category, 50) &&
-        inRange(request.resource.data.year, 2020, 2030) &&
+        inRange(request.resource.data.year, 1990, 2030) &&
         nonEmpty(request.resource.data.get('personId', ''), 200);
       allow update: if isRegie() &&
         validString(request.resource.data.firstName, 50) &&
@@ -91,7 +91,7 @@ service cloud.firestore {
       allow create: if isRegie() &&
         hasFields(request.resource.data, ['date','location','year','categories','nbMQ']) &&
         validString(request.resource.data.location, 80) &&
-        inRange(request.resource.data.year, 2020, 2030) &&
+        inRange(request.resource.data.year, 1990, 2030) &&
         inRange(request.resource.data.nbMQ, 1, 4) &&
         request.resource.data.categories is list && request.resource.data.categories.size() > 0;
       allow update: if isRegie();
@@ -408,7 +408,7 @@ service cloud.firestore {
         request.resource.data.status in ['draft','validated'] &&
         request.resource.data.startIndex is int &&
         request.resource.data.startIndex >= 1 &&
-        inRange(request.resource.data.year, 2020, 2030) &&
+        inRange(request.resource.data.year, 1990, 2030) &&
         request.resource.data.rows is list &&
         request.resource.data.rows.size() <= 16;
     }
@@ -618,7 +618,7 @@ service cloud.firestore {
           && request.resource.data.get('scope', '')  in ['meeting', 'season']
           && request.resource.data.get('status', '') in ['active', 'suspended', 'revoked']
           && request.resource.data.get('origin', '') in ['admin_grant', 'trial', 'purchase']
-          && inRange(request.resource.data.get('year', -1), 2020, 2030)
+          && inRange(request.resource.data.get('year', -1), 1990, 2030)
           && (meetingIdOf(request.resource.data) == null
               || nonEmpty(meetingIdOf(request.resource.data), 200))
           && (request.resource.data.get('note', '') is string);
