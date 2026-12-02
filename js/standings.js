@@ -7,6 +7,7 @@
 import { db } from './firebase.js';
 import { categoryBadge, sessionBadge, statusBadge } from './app.js';
 import { msToDisplay, escHtml, dedupeParticipants } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { calcInterimStandings, calcEcStandings, calcMqStandings, qfPoints, dfPoints, finPoints, calcStatusPoints } from './calc.js';
 import { buildMeetingClassification } from './competition.js';
 import { getChampionshipConfig } from './settings.js';
@@ -171,7 +172,7 @@ async function calcPhaseStandings(session) {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears();
 
   document.getElementById('view-standings').innerHTML = `
     <div class="section-header">

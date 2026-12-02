@@ -8,6 +8,7 @@
 import { db } from './firebase.js';
 import { toast } from './app.js';
 import { escHtml, dedupeParticipants } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { calcInterimStandings, qfPoints, dfPoints, finPoints, calcStatusPoints } from './calc.js';
 import { getCachedResults } from './sessionCache.js';
 import { getChampionshipConfig } from './settings.js';
@@ -328,7 +329,7 @@ async function loadMeetings() {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears();
 
   document.getElementById('view-championship').innerHTML = `
     <div class="section-header">

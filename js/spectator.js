@@ -6,6 +6,7 @@
 
 import { db } from './firebase.js';
 import { msToDisplay, escHtml, dedupeParticipants } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { getActiveChampionship, getActiveChampionshipId } from './context.js';
 import { getCachedResults } from './sessionCache.js';
 import { watchSessionResultsRtdb } from './rtdb.js';
@@ -261,7 +262,7 @@ function updateTimestamp() {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears();
 
   document.getElementById('view-spectator').innerHTML = `
     <div class="spc-header">

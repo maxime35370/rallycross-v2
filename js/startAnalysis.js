@@ -15,6 +15,7 @@ import { toast } from './app.js';
 import { logAudit } from './audit.js';
 import { requireAuth, isAdmin } from './auth.js';
 import { escHtml } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { getActiveChampionshipId, getAllChampionships } from './context.js';
 import {
   enumerateStarts, buildStartGrid, startDocId, seriesFingerprint,
@@ -201,7 +202,7 @@ function renderView() {
   const el = document.getElementById('view-startAnalysis');
   if (!el) return;
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 2, currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears();
 
   el.innerHTML = `
     <div class="section-header">

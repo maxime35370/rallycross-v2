@@ -6,6 +6,7 @@
 
 import { db } from './firebase.js';
 import { escHtml } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { calcInterimStandings, mqPoints, qfPoints, dfPoints, finPoints } from './calc.js';
 import { getActiveChampionship, getActiveChampionshipId } from './context.js';
 import { getChampionshipConfig } from './settings.js';
@@ -323,7 +324,7 @@ async function calcStats() {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears();
 
   document.getElementById('view-stats').innerHTML = `
     <div class="section-header">

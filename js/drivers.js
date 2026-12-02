@@ -6,6 +6,7 @@
 import { db } from './firebase.js';
 import { toast, showView, categoryBadge } from './app.js';
 import { escHtml, sanitize, CATEGORIES } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { logAudit } from './audit.js';
 import { requireAuth } from './auth.js';
 import { getActiveChampionshipId, getActiveChampionship } from './context.js';
@@ -300,7 +301,7 @@ function renderCategoryField() {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears(filterYear);
 
   const view = document.getElementById('view-drivers');
   view.innerHTML = `
