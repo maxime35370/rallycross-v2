@@ -301,7 +301,7 @@ function renderCategoryField() {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = seasonYears();
+  const years = seasonYears(filterYear);
 
   const view = document.getElementById('view-drivers');
   view.innerHTML = `
