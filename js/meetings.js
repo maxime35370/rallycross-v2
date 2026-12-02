@@ -7,6 +7,7 @@ import { db } from './firebase.js';
 import { toast } from './app.js';
 import { escHtml, sanitize, formatDate, CATEGORIES } from './utils.js';
 import { logAudit } from './audit.js';
+import { seasonYears, rememberSeasonYear } from './seasons.js';
 import { requireAuth } from './auth.js';
 import { generateQrHtml, getSpectatorMeetingUrl } from './qrcode.js';
 import { getActiveChampionshipId, getActiveChampionship } from './context.js';
@@ -299,30 +300,6 @@ async function deleteMeeting(id) {
 // RENDU
 // ─────────────────────────────────────────────────────────
 
-const EXTRA_YEARS_KEY = 'rx_meeting_extra_years';
-
-function getExtraYears() {
-  try {
-    const arr = JSON.parse(localStorage.getItem(EXTRA_YEARS_KEY) || '[]');
-    return Array.isArray(arr) ? arr.map(Number).filter(Number.isInteger) : [];
-  } catch { return []; }
-}
-
-function rememberYear(y) {
-  if (!Number.isInteger(y)) return;
-  try {
-    const set = new Set(getExtraYears());
-    set.add(y);
-    localStorage.setItem(EXTRA_YEARS_KEY, JSON.stringify([...set]));
-  } catch { /* stockage indisponible */ }
-}
-
-function getYearList() {
-  const currentYear = new Date().getFullYear();
-  const set = new Set([currentYear - 1, currentYear, currentYear + 1, filterYear, ...getExtraYears()]);
-  return [...set].filter(Number.isInteger).sort((a, b) => b - a);
-}
-
 // Ajoute l'année au select si absente puis la sélectionne
 function ensureYearOption(selectId, year) {
   const sel = document.getElementById(selectId);
@@ -339,7 +316,7 @@ function ensureYearOption(selectId, year) {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = getYearList();
+  const years = seasonYears(filterYear);
 
   const view = document.getElementById('view-meetings');
   view.innerHTML = `
@@ -811,7 +788,7 @@ async function onSave() {
   btn.textContent = '⏳ Enregistrement…';
 
   const id = await saveMeeting(data);
-  if (id) rememberYear(year);
+  if (id) rememberSeasonYear(year);
 
   btn.disabled = false;
   btn.textContent = '💾 Enregistrer';

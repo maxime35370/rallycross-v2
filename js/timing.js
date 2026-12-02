@@ -11,6 +11,7 @@ import { toast } from './app.js';
 import { logAudit } from './audit.js';
 import { requireAuth, isAdmin } from './auth.js';
 import { msToDisplay, inputToMs, msToFields, escHtml, parseTimeString, timecodeKey, buildYoutubeUrl, dedupeParticipants } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { getActiveChampionship, getActiveChampionshipId } from './context.js';
 import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoints, compareInterimTiebreaker, computeSeriesSizes } from './calc.js';
 import { getChampionshipConfig } from './settings.js';
@@ -827,7 +828,7 @@ async function clearResult(driverId) {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears();
 
   document.getElementById('view-timing').innerHTML = `
     <div class="section-header">

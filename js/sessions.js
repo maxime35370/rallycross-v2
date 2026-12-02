@@ -8,6 +8,7 @@
 import { db } from './firebase.js';
 import { toast } from './app.js';
 import { escHtml, sessionParticipantId } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { getChampionshipConfig } from './settings.js';
 import { calcInterimStandings } from './calc.js';
 import { distributeIntoQF, getReserves } from './competition.js';
@@ -770,7 +771,7 @@ async function handleFinaleForfait(forfaitDriverId, allReplacements, panel, sess
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears();
 
   document.getElementById('view-sessions').innerHTML = `
     <div class="section-header">

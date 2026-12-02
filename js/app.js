@@ -337,6 +337,7 @@ async function loadApp() {
   // Charger l'authentification (apres Firebase)
   const { initAuth } = await import('./auth.js');
   await initAuth();
+  import('./seasons.js').then(m => m.refreshSeasonYears());
 
   // Charger le contexte championnat (selecteur global)
   const { loadChampionships, renderChampionshipSelector } = await import('./context.js');

@@ -6,6 +6,7 @@
 import { db } from './firebase.js';
 import { toast } from './app.js';
 import { escHtml, CATEGORIES } from './utils.js';
+import { seasonYears } from './seasons.js';
 import { logAudit } from './audit.js';
 import { requireAuth } from './auth.js';
 import { getActiveChampionshipId, getActiveChampionship } from './context.js';
@@ -284,7 +285,7 @@ async function engageAll() {
 
 function renderView() {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  const years = seasonYears(selectedYear);
 
   const view = document.getElementById('view-engagements');
   view.innerHTML = `
