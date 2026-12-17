@@ -6,34 +6,36 @@
 import { db } from './firebase.js';
 import { escHtml, msToDisplay, dedupeParticipants } from './utils.js';
 import { categoryBadge } from './app.js';
-import { buildInterimFromData } from './calc.js';
+import {
+  buildInterimFromData, mqPoints, ecBonusPoints, qfPoints, dfPoints, finPoints, calcStatusPoints,
+} from './calc.js';
+import { getChampionshipConfig } from './settings.js';
 
 // ─────────────────────────────────────────────────────────
 // BARÈMES
 // ─────────────────────────────────────────────────────────
 
-function mqPts(pos) {
-  if (pos === 1) return 50;
-  if (pos === 2) return 45;
-  if (pos === 3) return 42;
-  if (pos >= 4)  return Math.max(0, 44 - pos);
-  return 0;
-}
+// Règlement (barèmes, règles de statut) du championnat du meeting en cours de
+// calcul. Renseigné dans loadData() juste avant les calculs, qui sont
+// synchrones. null → barèmes par défaut de calc.js.
+let _reg = null;
+
+const mqPts = pos => mqPoints(pos, _reg);
+
 // Inverse de mqPts : retourne la "place equivalente" pour un nombre de points
 // donne. Utilise quand un pilote a un statut (DNF, DSQ_RACE...) qui lui donne
 // des points mais pas de classement reel. La place equivalente permet de le
 // compter dans la moyenne de position au lieu de l'exclure.
 function mqPosFromPts(pts) {
   if (pts == null || pts <= 0) return null;
-  if (pts >= 50) return 1;
-  if (pts === 45) return 2;
-  if (pts === 42) return 3;
-  if (pts >= 1 && pts <= 40) return 44 - pts;
-  return null; // 41..44 : gap dans le bareme, pas d'inverse exact
+  for (let pos = 1; pos <= 60; pos++) {
+    if (mqPts(pos) === pts) return pos;
+  }
+  return null; // pas de place exacte dans le barème
 }
-const QF_PTS  = [0, 8, 6, 5, 4, 3, 2];
-const DF_PTS  = [0, 10, 8, 6, 5, 4, 3, 2, 1];
-const FIN_PTS = [0, 15, 12, 9, 7, 6, 5, 4, 3];
+const qfScale  = pos => qfPoints(pos, _reg);
+const dfScale  = pos => dfPoints(pos, _reg);
+const finScale = pos => finPoints(pos, _reg);
 
 // ─────────────────────────────────────────────────────────
 // HELPERS FORMATAGE
@@ -103,6 +105,16 @@ async function fsGet(collName, filters) {
 // CHARGEMENT DES DONNÉES
 // ─────────────────────────────────────────────────────────
 
+const _regCache = new Map();
+
+async function getMeetingRegulation(meeting) {
+  const key = meeting.championshipId || '';
+  if (!_regCache.has(key)) {
+    _regCache.set(key, await getChampionshipConfig(meeting.championshipId || undefined));
+  }
+  return _regCache.get(key);
+}
+
 async function loadData(driver) {
   const { collection, doc, getDoc, getDocs, query, where } = await import(
     'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
@@ -153,13 +165,17 @@ async function loadData(driver) {
       interimParts[sess.id] = dedupeParticipants(pSnap.docs.map(d => ({ id: d.id, ...d.data() })), sess.id).participants;
     }
 
+    // Barèmes du championnat auquel appartient CE meeting (et non du
+    // championnat actif) : une saison ancienne peut avoir un autre règlement.
+    _reg = await getMeetingRegulation(meeting);
+
     // Classement intermédiaire (calc.js, sans lecture Firestore interimStandings)
     let myInterim = null;
     let interim = [];
     try {
       // Calculé depuis les résultats/participants déjà lus ci-dessus : évite de
       // relire toutes les manches du meeting une seconde fois.
-      interim = buildInterimFromData(sessions, resultsMap, interimParts);
+      interim = buildInterimFromData(sessions, resultsMap, interimParts, _reg);
       myInterim = interim.find(r => r.driverId === driver.id) || null;
     } catch {}
 
@@ -201,15 +217,15 @@ function buildMeetingStats(driverId, meeting, sessions, resultsMap, partsMap, my
   // si le pilote n'y figure pas, qfStats reste alors neutre.
   const qfSessions = sessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num);
   const hasQf      = qfSessions.length > 0;
-  const qfStats    = buildPhaseStats(driverId, qfSessions, resultsMap, partsMap, QF_PTS);
+  const qfStats    = buildPhaseStats(driverId, qfSessions, resultsMap, partsMap, qfScale);
 
   // DF
   const dfSessions = sessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
-  const dfStats    = buildPhaseStats(driverId, dfSessions, resultsMap, partsMap, DF_PTS);
+  const dfStats    = buildPhaseStats(driverId, dfSessions, resultsMap, partsMap, dfScale);
 
   // Finale
   const finSess  = sessions.find(s => s.type === 'FIN');
-  const finStats = buildPhaseStats(driverId, finSess ? [finSess] : [], resultsMap, partsMap, FIN_PTS);
+  const finStats = buildPhaseStats(driverId, finSess ? [finSess] : [], resultsMap, partsMap, finScale);
 
   const totalMeetingPts = (interimStats.pts ?? 0) + (qfStats.pts ?? 0)
                         + (dfStats.pts ?? 0) + (finStats.pts ?? 0);
@@ -235,7 +251,7 @@ function buildEcStats(driverId, sess, resultsMap, partsMap) {
   if (!parts.some(p => p.driverId === driverId)) return { pos: null, pts: null, gap: null };
   const results = resultsMap[sess.id] || [];
   const { pos, gap } = posAndGap(results, driverId);
-  const pts = pos ? Math.max(0, 6 - pos) : 0;
+  const pts = pos ? ecBonusPoints(pos, _reg) : 0;
   return { pos, pts: pts > 0 ? pts : null, gap };
 }
 
@@ -254,18 +270,14 @@ function buildMqStats(driverId, mqSessions, resultsMap, partsMap) {
     const results   = resultsMap[mq.id] || [];
     const driverRes = results.find(r => r.driverId === driverId);
     const { pos, gap } = posAndGap(results, driverId);
-    const lastPts   = mqPts(parts.length);
     const status    = driverRes?.status ?? null;
 
     let pts = null;
     if (!driverRes || (!driverRes.ms && !status)) {
       pts = null;
-    } else if (status === 'DNS' || status === 'DSQ') {
-      pts = 0;
-    } else if (status === 'DNF') {
-      pts = Math.max(0, lastPts - 1);
-    } else if (status === 'DSQ_RACE') {
-      pts = Math.max(0, lastPts - 3);
+    } else if (status) {
+      // Règles de statut du règlement (comme les classements du championnat)
+      pts = calcStatusPoints(status, 'MQ', parts.length, _reg);
     } else if (pos) {
       pts = mqPts(pos);
     }
@@ -281,7 +293,7 @@ function buildMqStats(driverId, mqSessions, resultsMap, partsMap) {
   return stats;
 }
 
-function buildPhaseStats(driverId, sessions, resultsMap, partsMap, ptsArr) {
+function buildPhaseStats(driverId, sessions, resultsMap, partsMap, ptsFn) {
   // Sessions ou le pilote est inscrit. Un meme pilote peut figurer dans
   // plusieurs DF (ex. reassignation manuelle DF1 -> DF2), avec parfois un
   // statut "vide" ou DNS dans la DF non disputee. On selectionne la session
@@ -317,10 +329,9 @@ function buildPhaseStats(driverId, sessions, resultsMap, partsMap, ptsArr) {
   const pos = actualPos ?? manualPos;
 
   let pts = null;
-  if (manualPos != null)          pts = ptsArr[manualPos] ?? 0;
-  else if (status === 'DSQ_RACE') pts = 1;
-  else if (status)                pts = 0;
-  else if (pos)                   pts = ptsArr[pos] ?? 0;
+  if (manualPos != null)          pts = ptsFn(manualPos);
+  else if (status)                pts = calcStatusPoints(status, sess.type, (partsMap[sess.id] || []).length, _reg);
+  else if (pos)                   pts = ptsFn(pos);
 
   return { pos, pts, gap, status, participated: true };
 }
@@ -333,9 +344,9 @@ function buildPhaseStats(driverId, sessions, resultsMap, partsMap, ptsArr) {
  * Points marques par chaque pilote sur une phase (toutes les sessions DF,
  * ou la session FIN). Renvoie { driverId -> points }. Memes regles que
  * buildPhaseStats : finisseurs classes au chrono, DNF avec position
- * manuelle au bareme de cette position, DSQ_RACE = 1, autres statuts = 0.
+ * manuelle au bareme de cette position, autres statuts selon les règles de statut du règlement.
  */
-function phasePointsByDriver(sessions, resultsMap, partsMap, ptsArr) {
+function phasePointsByDriver(sessions, resultsMap, partsMap, ptsFn) {
   const out = {};
   for (const sess of sessions) {
     const results = resultsMap[sess.id] || [];
@@ -350,11 +361,10 @@ function phasePointsByDriver(sessions, resultsMap, partsMap, ptsArr) {
     }));
     rows.filter(r => r.ms && !r.status)
         .sort((a, b) => a.ms - b.ms)
-        .forEach((r, i) => { out[r.driverId] = ptsArr[i + 1] ?? 0; });
+        .forEach((r, i) => { out[r.driverId] = ptsFn(i + 1); });
     rows.forEach(r => {
-      if (r.status === 'DNF' && r.manualPosition) out[r.driverId] = ptsArr[r.manualPosition] ?? 0;
-      else if (r.status === 'DSQ_RACE')           out[r.driverId] = 1;
-      else if (r.status && !(r.driverId in out))  out[r.driverId] = 0;
+      if (r.status === 'DNF' && r.manualPosition) out[r.driverId] = ptsFn(r.manualPosition);
+      else if (r.status && !(r.driverId in out))  out[r.driverId] = calcStatusPoints(r.status, sess.type, parts.length, _reg);
     });
   }
   return out;
@@ -372,9 +382,9 @@ function computeMeetingPositions(sessions, resultsMap, partsMap, interim) {
   const qfSessions  = sessions.filter(s => s.type === 'QF');
   const dfSessions  = sessions.filter(s => s.type === 'DF');
   const finSessions = sessions.filter(s => s.type === 'FIN');
-  const qfPts  = phasePointsByDriver(qfSessions,  resultsMap, partsMap, QF_PTS);
-  const dfPts  = phasePointsByDriver(dfSessions,  resultsMap, partsMap, DF_PTS);
-  const finPts = phasePointsByDriver(finSessions, resultsMap, partsMap, FIN_PTS);
+  const qfPts  = phasePointsByDriver(qfSessions,  resultsMap, partsMap, qfScale);
+  const dfPts  = phasePointsByDriver(dfSessions,  resultsMap, partsMap, dfScale);
+  const finPts = phasePointsByDriver(finSessions, resultsMap, partsMap, finScale);
   const interimPts = {};
   (interim || []).forEach(r => { interimPts[r.driverId] = r.interimPoints ?? 0; });
 
