@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { compareSessionResult, positionsFromResults, orderPilots } from '../js/timingOrder.js';
+import { compareSessionResult, positionsFromResults, orderPilots, finalGridOrder } from '../js/timingOrder.js';
 
 const pilots = [
   { driverId: 'a', firstName: 'Rene', lastName: 'Munnich', carNumber: 77 },
@@ -45,5 +45,25 @@ describe('classement d\'une manche', () => {
 
   it('considère deux DNF sans chrono à égalité', () => {
     expect(compareSessionResult({ status: 'DNF' }, { status: 'DNF' })).toBe(0);
+  });
+});
+
+describe('grille de la finale', () => {
+  const demis = [
+    [{ driverId: 'v1', ms: 300 }, { driverId: 's1', ms: 310 }, { driverId: 't1', ms: 320 }],
+    [{ driverId: 't2', ms: 299 }, { driverId: 'v2', ms: 280 }, { driverId: 's2', ms: 290 }],
+  ];
+  const interim = { v1: { pos: 4 }, v2: { pos: 2 }, s1: { pos: 1 }, s2: { pos: 3 }, t1: { pos: 6 }, t2: { pos: 5 } };
+
+  it('classe par place en demi-finale, puis au classement des manches', () => {
+    const { positions, dfPos } = finalGridOrder(['t1', 't2', 's1', 's2', 'v1', 'v2'], demis, interim);
+    expect(Object.keys(positions).sort((a, b) => positions[a] - positions[b]))
+      .toEqual(['v2', 'v1', 's1', 's2', 't2', 't1']);
+    expect(dfPos).toEqual({ v1: 1, s1: 2, t1: 3, v2: 1, s2: 2, t2: 3 });
+  });
+
+  it('place un pilote sans chrono en demi-finale à la fin', () => {
+    const { positions } = finalGridOrder(['x', 'v1'], demis, { x: { pos: 1 } });
+    expect(positions).toEqual({ v1: 1, x: 2 });
   });
 });

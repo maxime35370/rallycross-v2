@@ -17,7 +17,7 @@ import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoint
 import { getChampionshipConfig } from './settings.js';
 import { refreshSessionCache } from './sessionCache.js';
 import { mirrorResult, mirrorClearResult } from './rtdb.js';
-import { compareSessionResult, positionsFromResults, orderPilots } from './timingOrder.js';
+import { compareSessionResult, positionsFromResults, orderPilots, finalGridOrder } from './timingOrder.js';
 
 // ─────────────────────────────────────────────────────────
 // ÉTAT LOCAL
@@ -48,6 +48,8 @@ let _autoFocused = null;
 // Classement intermédiaire après les manches, pour QF/DF/Finale :
 // driverId -> { pos, points }.
 let _phaseInterim = {};
+// Finale : places sur la grille et en demi-finale (cf. finalGridOrder).
+let _finalGrid = null;
 
 let selectedYear      = new Date().getFullYear();
 let selectedMeetingId = '';
@@ -907,6 +909,7 @@ function renderSessionSelect() {
 
 async function loadPhaseInterim() {
   _phaseInterim = {};
+  _finalGrid = null;
   const session = allSessions.find(s => s.id === selectedSessionId);
   if (!db || !['QF', 'DF', 'FIN'].includes(session?.type)) return;
   try {
@@ -917,9 +920,23 @@ async function loadPhaseInterim() {
       // avec interimPoints, le bonus de championnat lié à la place.
       _phaseInterim[r.driverId] = { pos: r.position, points: r.totalPoints };
     });
+    _finalGrid = session.type === 'FIN'
+      ? finalGridOrder(participants.map(p => p.driverId), await loadDemiResults(), _phaseInterim)
+      : null;
   } catch (err) {
     console.warn('[timing] loadPhaseInterim failed', err);
   }
+}
+
+/** Une liste de résultats par demi-finale. */
+async function loadDemiResults() {
+  const { collection, query, where, getDocs } = await import(
+    'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
+  );
+  return Promise.all(allSessions.filter(s => s.type === 'DF').map(async df => {
+    const snap = await getDocs(query(collection(db, 'results'), where('sessionId', '==', df.id)));
+    return snap.docs.map(d => d.data());
+  }));
 }
 
 /**
@@ -942,7 +959,10 @@ function sortOptions(session) {
     } else if (allSessions.some(s => s.type === 'EC')) {
       options.push({ id: 'previous', label: 'Classement essais chrono' });
     }
-  } else if (['QF', 'DF', 'FIN'].includes(session.type)) {
+  } else if (session.type === 'FIN') {
+    // Même identifiant que l'intermédiaire : le choix suit d'une DF à la finale.
+    options.push({ id: 'interim', label: 'Grille : demi-finales puis manches' });
+  } else if (['QF', 'DF'].includes(session.type)) {
     options.push({ id: 'interim', label: 'Intermédiaire des manches' });
   }
   return options;
@@ -969,6 +989,7 @@ function referencePositions(mode, session, interim) {
     return positionsFromResults(_otherMqResults[prev?.id]);
   }
   if (mode === 'interim') {
+    if (session.type === 'FIN') return _finalGrid?.positions ?? {};
     return Object.fromEntries(Object.entries(interim).map(([driverId, v]) => [driverId, v.pos]));
   }
   return {};
@@ -1096,6 +1117,7 @@ function renderTimingTable() {
   const timed   = participants.filter(p => results[p.driverId]?.ms != null || SPECIAL_STATUSES.includes(results[p.driverId]?.status));
   const sortMode = sortOptions(session).some(o => o.id === untimedSort) ? untimedSort : 'auto';
   const interim = sortMode === 'interim' ? interimBeforeSession(session) : {};
+  const dfPos = sortMode === 'interim' && session.type === 'FIN' ? _finalGrid?.dfPos ?? {} : {};
   const untimed = orderPilots(
     participants.filter(p => !results[p.driverId]?.ms && !SPECIAL_STATUSES.includes(results[p.driverId]?.status)),
     sortMode, referencePositions(sortMode, session, interim), untimedReversed,
@@ -1134,7 +1156,7 @@ function renderTimingTable() {
         <div class="tim-list" id="tim-untimed-list">
           ${untimed.length === 0
             ? `<div class="tim-empty">✅ Tous chronométrés</div>`
-            : untimed.map(p => pilotRowUntimed(p, session, interim[p.driverId])).join('')
+            : untimed.map(p => pilotRowUntimed(p, session, interim[p.driverId], dfPos[p.driverId])).join('')
           }
         </div>
       </div>
@@ -1246,7 +1268,7 @@ function metaControls(p, session) {
   `;
 }
 
-function pilotRowUntimed(p, session, interim) {
+function pilotRowUntimed(p, session, interim, dfPos) {
   // Le selecteur de position DNF s'applique a toute session ou les
   // points dependent du rang d'abandon : DF/FIN (cas historique) +
   // QF (ajoute : selon le bareme, un DNF en 3e position ne rapporte
@@ -1261,11 +1283,14 @@ function pilotRowUntimed(p, session, interim) {
         .map(n => `<option value="${n}">${n}ème</option>`).join('')}
     </select>` : '';
 
-  // Affiché seulement avec le tri « Intermédiaire ».
-  const interimBadge = interim ? `
-    <span class="tim-points" title="Classement intermédiaire et points acquis avant cette session">
-      <span class="tim-points-interim">${interim.pos}<sup>${interim.pos === 1 ? 'er' : 'e'}</sup></span>
-      <span class="tim-points-total">${interim.points} pts</span>
+  // Affiché seulement avec le tri « Intermédiaire ». En finale, la place
+  // mise en avant est celle de la demi-finale.
+  const ordinal = n => `${n}<sup>${n === 1 ? 'er' : 'e'}</sup>`;
+  const chip = dfPos ? `${ordinal(dfPos)}&nbsp;DF` : interim ? ordinal(interim.pos) : '';
+  const interimBadge = chip ? `
+    <span class="tim-points" title="${dfPos ? 'Place en demi-finale et points acquis aux manches' : 'Classement intermédiaire et points acquis avant cette session'}">
+      <span class="tim-points-interim">${chip}</span>
+      ${interim ? `<span class="tim-points-total">${interim.points} pts</span>` : ''}
     </span>` : '';
 
   return `
@@ -2025,58 +2050,13 @@ async function showStartingGrid(session) {
     }
 
     if (session.type === 'FIN') {
-      const df1 = allSessions.find(s => s.type === 'DF' && s.num === 1);
-      const df2 = allSessions.find(s => s.type === 'DF' && s.num === 2);
-
-      const dfPtsMap = {};
-      const dfPosMap = {};
-
-      for (const df of [df1, df2].filter(Boolean)) {
-        const resSnap  = await getDocs(query(collection(db,'results'),             where('sessionId','==',df.id)));
-        const partSnap = await getDocs(query(collection(db,'sessionParticipants'), where('sessionId','==',df.id)));
-        const resultMap = {};
-        resSnap.docs.forEach(d => { resultMap[d.data().driverId] = d.data(); });
-
-        const finished = partSnap.docs
-          .map(d => d.data())
-          .map(p => ({ driverId: p.driverId, ms: resultMap[p.driverId]?.ms ?? null }))
-          .filter(r => r.ms)
-          .sort((a, b) => a.ms - b.ms);
-
-        finished.forEach((r, i) => {
-          dfPosMap[r.driverId] = i + 1;
-          dfPtsMap[r.driverId] = resultMap[r.driverId]?.points ?? 0;
-        });
-      }
-
-      // ← FIX OPTION 2 : calcul direct, plus de lecture interimStandings Firestore
       const interim = await calcInterimStandings(db, allSessions, _activeRegulation);
-      const intPtsMap = {};
-      interim.forEach(r => { intPtsMap[r.driverId] = r.interimPoints ?? 0; });
-
-      const totalPtsMap = {};
-      orderedPilots.forEach(p => {
-        totalPtsMap[p.driverId] = (intPtsMap[p.driverId] ?? 0) + (dfPtsMap[p.driverId] ?? 0);
-      });
-
-      const dfMsMap = {};
-      for (const df of [df1, df2].filter(Boolean)) {
-        const resSnap = await getDocs(query(collection(db,'results'), where('sessionId','==',df.id)));
-        resSnap.docs.forEach(d => {
-          const r = d.data();
-          if (r.ms) dfMsMap[r.driverId] = r.ms;
-        });
-      }
-
-      orderedPilots.sort((a, b) => {
-        const posA = dfPosMap[a.driverId] ?? 99;
-        const posB = dfPosMap[b.driverId] ?? 99;
-        if (posA !== posB) return posA - posB;
-        const ptsA = totalPtsMap[a.driverId] ?? 0;
-        const ptsB = totalPtsMap[b.driverId] ?? 0;
-        if (ptsA !== ptsB) return ptsB - ptsA;
-        return (dfMsMap[a.driverId] ?? Infinity) - (dfMsMap[b.driverId] ?? Infinity);
-      });
+      const byDriver = {};
+      interim.forEach(r => { byDriver[r.driverId] = { pos: r.position }; });
+      const { positions } = finalGridOrder(
+        orderedPilots.map(p => p.driverId), await loadDemiResults(), byDriver,
+      );
+      orderedPilots.sort((a, b) => positions[a.driverId] - positions[b.driverId]);
     }
 
     const meeting = allMeetings.find(m => m.id === selectedMeetingId);

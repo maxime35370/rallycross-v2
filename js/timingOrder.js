@@ -47,3 +47,33 @@ export function orderPilots(pilots, mode, positions = {}, reversed = false) {
   const out = compare ? [...pilots].sort(compare) : [...pilots];
   return reversed ? out.reverse() : out;
 }
+
+/**
+ * Grille de la finale : les vainqueurs de demi-finale, puis les 2es, puis les
+ * 3es. À place égale, le mieux classé à l'issue des manches passe devant.
+ *
+ * @param {Array}  driverIds — pilotes de la finale
+ * @param {Array}  demis     — une liste de documents `results` par demi-finale
+ * @param {object} interim   — { driverId → { pos } } après les manches
+ * @returns {{ positions: object, dfPos: object }} places 1..n sur la grille, et
+ *          place obtenue en demi-finale (absente sans chrono)
+ */
+export function finalGridOrder(driverIds, demis, interim = {}) {
+  const dfPos = {};
+  const dfMs  = {};
+  demis.forEach(results => {
+    results.filter(r => r.ms).sort((a, b) => a.ms - b.ms).forEach((r, i) => {
+      dfPos[r.driverId] = i + 1;
+      dfMs[r.driverId]  = r.ms;
+    });
+  });
+  const rank = (map, id) => map[id] ?? Number.MAX_SAFE_INTEGER;
+  const positions = {};
+  [...driverIds]
+    .sort((a, b) =>
+      rank(dfPos, a) - rank(dfPos, b) ||
+      (interim[a]?.pos ?? Number.MAX_SAFE_INTEGER) - (interim[b]?.pos ?? Number.MAX_SAFE_INTEGER) ||
+      rank(dfMs, a) - rank(dfMs, b))
+    .forEach((id, i) => { positions[id] = i + 1; });
+  return { positions, dfPos };
+}
