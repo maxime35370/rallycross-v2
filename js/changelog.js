@@ -84,6 +84,12 @@ function renderProfiles() {
 
 const CHANGELOG = [
   {
+    month: 'Décembre 2026',
+    items: [
+      'Chronométrage : choix de l\'ordre des pilotes à saisir (alphabétique, numéro, manche précédente, classement intermédiaire), avec inversion.',
+    ],
+  },
+  {
     month: 'Octobre 2026',
     items: [
       'Miroir Realtime Database pour les résultats et l\'état régie : le coût Firestore ne dépend plus du nombre de viewers.',

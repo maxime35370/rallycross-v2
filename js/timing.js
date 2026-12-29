@@ -17,6 +17,7 @@ import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoint
 import { getChampionshipConfig } from './settings.js';
 import { refreshSessionCache } from './sessionCache.js';
 import { mirrorResult, mirrorClearResult } from './rtdb.js';
+import { compareSessionResult, positionsFromResults, orderPilots } from './timingOrder.js';
 
 // ─────────────────────────────────────────────────────────
 // ÉTAT LOCAL
@@ -37,6 +38,12 @@ let _activeRegulation = null;
 let _otherMqResults   = {}; // sessionId -> { driverId -> result }
 let _ecResults        = {}; // driverId -> result (session EC du meeting)
 let unsubResults   = null;
+
+// Ordre de la liste « À chronométrer » (préférence propre à l'appareil).
+let untimedSort     = localStorage.getItem('rx_timing_sort') || 'auto';
+let untimedReversed = localStorage.getItem('rx_timing_sort_reversed') === '1';
+// Places au classement intermédiaire après les manches, pour QF/DF/Finale.
+let _phaseInterimPositions = {};
 
 let selectedYear      = new Date().getFullYear();
 let selectedMeetingId = '';
@@ -154,6 +161,7 @@ async function loadSessions() {
     if (selectedSessionId && allSessions.length > 0) {
       await loadOtherMqResults();
       await loadEcResults();
+      await loadPhaseInterim();
       renderTimingTable();
     }
   });
@@ -321,17 +329,7 @@ async function getSessionResultsSorted(sessionId) {
       collection(db, 'results'),
       where('sessionId', '==', sessionId)
     ));
-    return snap.docs.map(d => d.data()).sort((a, b) => {
-      const aZero = ['DNS','DSQ'].includes(a.status);
-      const bZero = ['DNS','DSQ'].includes(b.status);
-      if (aZero && !bZero) return 1;
-      if (!aZero && bZero) return -1;
-      const aSpecial = ['DNF','DSQ_RACE'].includes(a.status);
-      const bSpecial = ['DNF','DSQ_RACE'].includes(b.status);
-      if (aSpecial && !bSpecial) return 1;
-      if (!aSpecial && bSpecial) return -1;
-      return (a.ms ?? Infinity) - (b.ms ?? Infinity);
-    });
+    return snap.docs.map(d => d.data()).sort(compareSessionResult);
   } catch { return []; }
 }
 
@@ -533,7 +531,7 @@ function pointsFromResult(result, sessionResults) {
  *
  * Retourne un objet indexe par driverId.
  */
-function computeLivePointsMap() {
+function computeLivePointsMap(currentResults = results) {
   const out = {};
   if (!_activeRegulation) return out;
   const session = allSessions.find(s => s.id === selectedSessionId);
@@ -638,7 +636,7 @@ function computeLivePointsMap() {
 
   // Current points : depuis le `results` en cours (live).
   const currentSessionResults = {};
-  for (const [driverId, r] of Object.entries(results)) {
+  for (const [driverId, r] of Object.entries(currentResults)) {
     currentSessionResults[driverId] = { ...r, driverId };
   }
   const currentMqNum = session.num;
@@ -900,6 +898,84 @@ function renderSessionSelect() {
 }
 
 // ─────────────────────────────────────────────────────────
+// ORDRE DE LA LISTE « À CHRONOMÉTRER »
+// ─────────────────────────────────────────────────────────
+
+async function loadPhaseInterim() {
+  _phaseInterimPositions = {};
+  const session = allSessions.find(s => s.id === selectedSessionId);
+  if (!db || !['QF', 'DF', 'FIN'].includes(session?.type)) return;
+  try {
+    const { calcInterimStandings } = await import('./calc.js');
+    const interim = await calcInterimStandings(db, allSessions, _activeRegulation);
+    interim.forEach(r => {
+      if (r.position != null) _phaseInterimPositions[r.driverId] = r.position;
+    });
+  } catch (err) {
+    console.warn('[timing] loadPhaseInterim failed', err);
+  }
+}
+
+/**
+ * Tris proposés pour la session. Les références (manche précédente,
+ * intermédiaire) ne portent que sur ce qui précède la session : une
+ * correction faite en fin de week-end ignore les manches suivantes.
+ */
+function sortOptions(session) {
+  const options = [
+    { id: 'auto',   label: 'Ordre par défaut' },
+    { id: 'alpha',  label: 'Alphabétique' },
+    { id: 'number', label: 'Numéro' },
+  ];
+  if (session.type === 'MQ') {
+    if (session.num > 1) {
+      options.push({ id: 'previous', label: `Classement MQ${session.num - 1}` });
+      options.push({ id: 'interim',  label: session.num === 2
+        ? 'Intermédiaire après MQ1'
+        : `Intermédiaire après MQ1 à MQ${session.num - 1}` });
+    } else if (allSessions.some(s => s.type === 'EC')) {
+      options.push({ id: 'previous', label: 'Classement essais chrono' });
+    }
+  } else if (['QF', 'DF', 'FIN'].includes(session.type)) {
+    options.push({ id: 'interim', label: 'Intermédiaire des manches' });
+  }
+  return options;
+}
+
+function referencePositions(mode, session) {
+  if (mode === 'previous') {
+    if (session.num === 1) return positionsFromResults(_ecResults);
+    const prev = allSessions.find(s => s.type === 'MQ' && s.num === session.num - 1);
+    return positionsFromResults(_otherMqResults[prev?.id]);
+  }
+  if (mode === 'interim') {
+    if (session.type !== 'MQ') return _phaseInterimPositions;
+    // Sans les résultats de la session en cours : la liste ne bouge pas
+    // pendant la saisie.
+    const out = {};
+    Object.entries(computeLivePointsMap({})).forEach(([driverId, v]) => {
+      if (v.interimPos != null) out[driverId] = v.interimPos;
+    });
+    return out;
+  }
+  return {};
+}
+
+function sortControls(session) {
+  const options = sortOptions(session);
+  const mode = options.some(o => o.id === untimedSort) ? untimedSort : 'auto';
+  return `
+    <div class="tim-sort">
+      <label class="tim-meta-label" for="tim-sort-select">Ordre</label>
+      <select class="toolbar-select tim-sort-select" id="tim-sort-select">
+        ${options.map(o => `<option value="${o.id}" ${o.id === mode ? 'selected' : ''}>${o.label}</option>`).join('')}
+      </select>
+      <button type="button" class="btn btn-sm ${untimedReversed ? 'btn-primary' : 'btn-secondary'}" id="tim-sort-reverse"
+        aria-pressed="${untimedReversed}" title="Inverser l'ordre">⇅ Inverser</button>
+    </div>`;
+}
+
+// ─────────────────────────────────────────────────────────
 // TABLE DE CHRONOMÉTRAGE
 // ─────────────────────────────────────────────────────────
 
@@ -1005,7 +1081,11 @@ function renderTimingTable() {
   }
 
   const timed   = participants.filter(p => results[p.driverId]?.ms != null || SPECIAL_STATUSES.includes(results[p.driverId]?.status));
-  const untimed = participants.filter(p => !results[p.driverId]?.ms && !SPECIAL_STATUSES.includes(results[p.driverId]?.status));
+  const sortMode = sortOptions(session).some(o => o.id === untimedSort) ? untimedSort : 'auto';
+  const untimed = orderPilots(
+    participants.filter(p => !results[p.driverId]?.ms && !SPECIAL_STATUSES.includes(results[p.driverId]?.status)),
+    sortMode, referencePositions(sortMode, session), untimedReversed,
+  );
 
   const sortedTimed = [...timed].sort((a, b) => {
     const ra = results[a.driverId];
@@ -1034,6 +1114,7 @@ function renderTimingTable() {
           <span class="tim-panel-title">À chronométrer</span>
           <span class="tim-panel-count">${untimed.length}</span>
         </div>
+        ${sortControls(session)}
         <div class="tim-list" id="tim-untimed-list">
           ${untimed.length === 0
             ? `<div class="tim-empty">✅ Tous chronométrés</div>`
@@ -1264,6 +1345,17 @@ function bindTimingEvents(session) {
     });
   });
 
+  content.querySelector('#tim-sort-select')?.addEventListener('change', e => {
+    untimedSort = e.target.value;
+    localStorage.setItem('rx_timing_sort', untimedSort);
+    renderTimingTable();
+  });
+  content.querySelector('#tim-sort-reverse')?.addEventListener('click', () => {
+    untimedReversed = !untimedReversed;
+    localStorage.setItem('rx_timing_sort_reversed', untimedReversed ? '1' : '0');
+    renderTimingTable();
+  });
+
   content.querySelectorAll('.tim-save-btn').forEach(btn => {
     btn.addEventListener('click', () => onSaveTime(btn.dataset.driverId, session));
   });
@@ -1436,10 +1528,16 @@ function bindEvents() {
     selectedSessionId = e.target.value;
     if (unsubResults) { unsubResults(); unsubResults = null; }
     results = {};
+    // Vider les références de la session précédente : sinon une manche
+    // suivante resterait visible le temps du rechargement.
+    _otherMqResults = {};
+    _ecResults = {};
+    _phaseInterimPositions = {};
     await loadParticipants();
     await loadResults();
     await loadOtherMqResults();
     await loadEcResults();
+    await loadPhaseInterim();
     // Re-rendu une fois les manches precedentes + EC charges : sinon, en
     // mode consultation (la MQ a deja tous ses resultats), le seul rendu
     // declenche par le snapshot results aurait pu courir avant la fin de
@@ -2019,6 +2117,7 @@ export function initTiming() {
         await loadResults();
         await loadOtherMqResults();
         await loadEcResults();
+        await loadPhaseInterim();
         renderTimingTable();
       }
     }
