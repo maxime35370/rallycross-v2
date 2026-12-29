@@ -10,7 +10,7 @@ import { toast } from './app.js';
 import { escHtml, sessionParticipantId } from './utils.js';
 import { seasonYears } from './seasons.js';
 import { getChampionshipConfig } from './settings.js';
-import { calcInterimStandings } from './calc.js';
+import { calcInterimStandings, finalGridOrder } from './calc.js';
 import { distributeIntoQF, getReserves } from './competition.js';
 import { getActiveChampionship, getActiveChampionshipId } from './context.js';
 import { invalidateSessionCache, refreshSessionCache } from './sessionCache.js';
@@ -1869,22 +1869,16 @@ async function renderFinaleStandings(panel, session, assignedParticipants) {
     const gRows = finGridLayout.rows || 3;
     const gPositions = finGridLayout.positions;
 
-    // Sort by DF position (same order as the qualified pairs list):
-    // pair 1 first/second, pair 2 first/second, etc.
-    const sortedFinParts = [];
-    for (const p of pairs) {
-      if (p.first && assignedIds.has(p.first.driverId) && !_finForfaits.has(p.first.driverId)) sortedFinParts.push(p.first);
-      if (p.second && assignedIds.has(p.second.driverId) && !_finForfaits.has(p.second.driverId)) sortedFinParts.push(p.second);
-    }
-    // Ajoute les assignés pas encore placés : ajouts manuels et — SURTOUT quand
-    // il n'y a pas de demi-finale — la totalité des finalistes. On les ordonne
-    // par classement intermédiaire (meilleure position = pole), sinon la grille
-    // sans 1/2 finale suivrait l'ordre d'insertion (les numéros de voiture).
-    const pairIds = new Set(sortedFinParts.map(d => d.driverId));
-    assignedParticipants
-      .filter(p => !pairIds.has(p.driverId) && !_finForfaits.has(p.driverId))
-      .sort((a, b) => (interimMap[a.driverId] ?? 999) - (interimMap[b.driverId] ?? 999))
-      .forEach(p => sortedFinParts.push(p));
+    // Même composition que sur la page Chronométrage (cf. finalGridOrder).
+    const gridDrivers = new Map(assignedParticipants
+      .filter(p => !_finForfaits.has(p.driverId))
+      .map(p => [p.driverId, p]));
+    const sortedFinParts = finalGridOrder({
+      demis: [df1Results, df2Results],
+      finalists: [...gridDrivers.keys()],
+      interimPos: interimMap,
+      qualPerDF,
+    }).order.map(id => gridDrivers.get(id));
 
     const gPosToDriver = {};
     let gIdx = 0;
@@ -1921,7 +1915,7 @@ async function renderFinaleStandings(panel, session, assignedParticipants) {
     <div class="ses-detail-header">
       <div>
         <div class="ses-detail-label">Finale</div>
-        <div class="ses-detail-meta">7 tours · ${assignedParticipants.length} pilote${assignedParticipants.length>1?'s':''} assigné${assignedParticipants.length>1?'s':''}</div>
+        <div class="ses-detail-meta">${session.tours} tour${session.tours > 1 ? 's' : ''} · ${assignedParticipants.length} pilote${assignedParticipants.length>1?'s':''} assigné${assignedParticipants.length>1?'s':''}</div>
       </div>
       <button class="btn btn-primary btn-sm" id="ses-auto-fin-btn2">⚡ Auto Finale</button>
     </div>

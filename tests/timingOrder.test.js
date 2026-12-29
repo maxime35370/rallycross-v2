@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { compareSessionResult, positionsFromResults, orderPilots } from '../js/timingOrder.js';
+import { finalGridOrder } from '../js/calc.js';
 
 const pilots = [
   { driverId: 'a', firstName: 'Rene', lastName: 'Munnich', carNumber: 77 },
@@ -45,5 +46,32 @@ describe('classement d\'une manche', () => {
 
   it('considère deux DNF sans chrono à égalité', () => {
     expect(compareSessionResult({ status: 'DNF' }, { status: 'DNF' })).toBe(0);
+  });
+});
+
+describe('grille de la finale', () => {
+  const demi = (...rows) => rows.map(([driverId, ms, status]) => ({ driverId, ms, status }));
+  const demis = [
+    demi(['t1', 320], ['v1', 300], ['s1', 310], ['r1', 330]),
+    demi(['t2', null, 'DNF'], ['v2', 280], ['s2', 290], ['x2', null, 'DNS']),
+  ];
+  const interimPos = { v1: 4, v2: 2, s1: 1, s2: 3, t1: 6, t2: 5, r1: 7 };
+  const grid = (finalists, extra) =>
+    finalGridOrder({ demis, finalists, interimPos, qualPerDF: 3, ...extra }).order;
+
+  it('classe par place en demi-finale, puis à l\'intermédiaire', () => {
+    expect(grid(['t1', 't2', 's1', 's2', 'v1', 'v2'])).toEqual(['v2', 'v1', 's1', 's2', 't2', 't1']);
+  });
+
+  it('compte un abandon en demi-finale comme une place', () => {
+    expect(finalGridOrder({ demis, finalists: [] }).dfPos.t2).toBe(3);
+  });
+
+  it('place un repêché après les qualifiés, même mieux classé', () => {
+    expect(grid(['r1', 'v1', 't1'], { interimPos: { r1: 1 } })).toEqual(['v1', 't1', 'r1']);
+  });
+
+  it('sans demi-finale, suit l\'intermédiaire', () => {
+    expect(finalGridOrder({ finalists: ['v1', 'v2'], interimPos }).order).toEqual(['v2', 'v1']);
   });
 });

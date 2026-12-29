@@ -656,3 +656,39 @@ export function buildInterimFromData(sessions, resultsBySession = {}, participan
 
   return buildInterimStandings(raceStandings, ecBonus, regulation, options);
 }
+
+/**
+ * Composition de la grille de la finale, de la pole à la dernière place :
+ * les vainqueurs de demi-finale, puis les 2es, etc. À place égale, le mieux
+ * classé au classement intermédiaire passe devant. Les autres finalistes
+ * (repêchés, ajouts manuels, catégorie sans demi-finale) suivent, dans
+ * l'ordre de l'intermédiaire.
+ *
+ * Source unique pour les pages Sessions et Chronométrage.
+ *
+ * @param {object} data
+ * @param {Array}  data.demis      — par demi-finale (dans l'ordre DF1, DF2), la
+ *                                   liste { driverId, ms, status } de ses pilotes
+ * @param {Array}  data.finalists  — driverIds présents en finale
+ * @param {object} [data.interimPos] — { driverId → place à l'intermédiaire }
+ * @param {number} [data.qualPerDF]  — qualifiés par demi-finale
+ * @returns {{ order: string[], dfPos: object }} dfPos : place en demi-finale
+ */
+export function finalGridOrder({ demis = [], finalists = [], interimPos = {}, qualPerDF = 4 }) {
+  const byInterim = (a, b) => (interimPos[a] ?? 999) - (interimPos[b] ?? 999);
+  const ranked = demis.map(rows => rows
+    .filter(r => r.ms || r.status === 'DNF')
+    .sort((a, b) => (a.ms || 9e6) - (b.ms || 9e6))
+    .map(r => r.driverId));
+  const dfPos = {};
+  ranked.forEach(ids => ids.forEach((id, i) => { dfPos[id] = i + 1; }));
+
+  const inFinal = new Set(finalists);
+  const order = [];
+  for (let i = 0; i < qualPerDF; i++) {
+    order.push(...ranked.map(ids => ids[i]).filter(id => inFinal.has(id)).sort(byInterim));
+  }
+  const placed = new Set(order);
+  order.push(...finalists.filter(id => !placed.has(id)).sort(byInterim));
+  return { order, dfPos };
+}
