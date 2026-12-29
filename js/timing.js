@@ -42,8 +42,9 @@ let unsubResults   = null;
 // Ordre de la liste « À chronométrer » (préférence propre à l'appareil).
 let untimedSort     = localStorage.getItem('rx_timing_sort') || 'auto';
 let untimedReversed = localStorage.getItem('rx_timing_sort_reversed') === '1';
-// Places au classement intermédiaire après les manches, pour QF/DF/Finale.
-let _phaseInterimPositions = {};
+// Classement intermédiaire après les manches, pour QF/DF/Finale :
+// driverId -> { pos, points }.
+let _phaseInterim = {};
 
 let selectedYear      = new Date().getFullYear();
 let selectedMeetingId = '';
@@ -902,14 +903,16 @@ function renderSessionSelect() {
 // ─────────────────────────────────────────────────────────
 
 async function loadPhaseInterim() {
-  _phaseInterimPositions = {};
+  _phaseInterim = {};
   const session = allSessions.find(s => s.id === selectedSessionId);
   if (!db || !['QF', 'DF', 'FIN'].includes(session?.type)) return;
   try {
     const { calcInterimStandings } = await import('./calc.js');
     const interim = await calcInterimStandings(db, allSessions, _activeRegulation);
     interim.forEach(r => {
-      if (r.position != null) _phaseInterimPositions[r.driverId] = r.position;
+      // totalPoints = cumul manches + bonus essais chrono. Ne pas confondre
+      // avec interimPoints, le bonus de championnat lié à la place.
+      _phaseInterim[r.driverId] = { pos: r.position, points: r.totalPoints };
     });
   } catch (err) {
     console.warn('[timing] loadPhaseInterim failed', err);
@@ -942,21 +945,28 @@ function sortOptions(session) {
   return options;
 }
 
-function referencePositions(mode, session) {
+/**
+ * Classement intermédiaire avant la session : driverId -> { pos, points }.
+ * En MQ, les résultats de la session en cours sont exclus, la liste ne bouge
+ * donc pas pendant la saisie.
+ */
+function interimBeforeSession(session) {
+  if (session.type !== 'MQ') return _phaseInterim;
+  const out = {};
+  Object.entries(computeLivePointsMap({})).forEach(([driverId, v]) => {
+    if (v.interimPos != null) out[driverId] = { pos: v.interimPos, points: v.totalPoints };
+  });
+  return out;
+}
+
+function referencePositions(mode, session, interim) {
   if (mode === 'previous') {
     if (session.num === 1) return positionsFromResults(_ecResults);
     const prev = allSessions.find(s => s.type === 'MQ' && s.num === session.num - 1);
     return positionsFromResults(_otherMqResults[prev?.id]);
   }
   if (mode === 'interim') {
-    if (session.type !== 'MQ') return _phaseInterimPositions;
-    // Sans les résultats de la session en cours : la liste ne bouge pas
-    // pendant la saisie.
-    const out = {};
-    Object.entries(computeLivePointsMap({})).forEach(([driverId, v]) => {
-      if (v.interimPos != null) out[driverId] = v.interimPos;
-    });
-    return out;
+    return Object.fromEntries(Object.entries(interim).map(([driverId, v]) => [driverId, v.pos]));
   }
   return {};
 }
@@ -1082,9 +1092,10 @@ function renderTimingTable() {
 
   const timed   = participants.filter(p => results[p.driverId]?.ms != null || SPECIAL_STATUSES.includes(results[p.driverId]?.status));
   const sortMode = sortOptions(session).some(o => o.id === untimedSort) ? untimedSort : 'auto';
+  const interim = sortMode === 'interim' ? interimBeforeSession(session) : {};
   const untimed = orderPilots(
     participants.filter(p => !results[p.driverId]?.ms && !SPECIAL_STATUSES.includes(results[p.driverId]?.status)),
-    sortMode, referencePositions(sortMode, session), untimedReversed,
+    sortMode, referencePositions(sortMode, session, interim), untimedReversed,
   );
 
   const sortedTimed = [...timed].sort((a, b) => {
@@ -1118,7 +1129,7 @@ function renderTimingTable() {
         <div class="tim-list" id="tim-untimed-list">
           ${untimed.length === 0
             ? `<div class="tim-empty">✅ Tous chronométrés</div>`
-            : untimed.map(p => pilotRowUntimed(p, session)).join('')
+            : untimed.map(p => pilotRowUntimed(p, session, interim[p.driverId])).join('')
           }
         </div>
       </div>
@@ -1209,7 +1220,7 @@ function metaControls(p, session) {
   `;
 }
 
-function pilotRowUntimed(p, session) {
+function pilotRowUntimed(p, session, interim) {
   // Le selecteur de position DNF s'applique a toute session ou les
   // points dependent du rang d'abandon : DF/FIN (cas historique) +
   // QF (ajoute : selon le bareme, un DNF en 3e position ne rapporte
@@ -1224,10 +1235,17 @@ function pilotRowUntimed(p, session) {
         .map(n => `<option value="${n}">${n}ème</option>`).join('')}
     </select>` : '';
 
+  // Affiché seulement avec le tri « Intermédiaire ».
+  const interimBadge = interim ? `
+    <span class="tim-points" title="Classement intermédiaire et points acquis avant cette session">
+      <span class="tim-points-interim">${interim.pos}<sup>${interim.pos === 1 ? 'er' : 'e'}</sup></span>
+      <span class="tim-points-total">${interim.points} pts</span>
+    </span>` : '';
+
   return `
     <div class="tim-row tim-row--untimed" data-driver-id="${p.driverId}">
       <span class="tim-num">${escHtml(p.carNumber)}</span>
-      <span class="tim-name">${escHtml(p.firstName)} <strong>${escHtml(p.lastName)}</strong></span>
+      <span class="tim-name">${escHtml(p.firstName)} <strong>${escHtml(p.lastName)}</strong>${interimBadge}</span>
       <div class="tim-input-group">
         <input class="tim-input tim-min" type="number" min="0" max="59" placeholder="mm"
           data-driver-id="${p.driverId}" data-field="min" tabindex="0">
@@ -1532,7 +1550,7 @@ function bindEvents() {
     // suivante resterait visible le temps du rechargement.
     _otherMqResults = {};
     _ecResults = {};
-    _phaseInterimPositions = {};
+    _phaseInterim = {};
     await loadParticipants();
     await loadResults();
     await loadOtherMqResults();
