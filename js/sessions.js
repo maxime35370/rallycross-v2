@@ -1915,7 +1915,7 @@ async function renderFinaleStandings(panel, session, assignedParticipants) {
     <div class="ses-detail-header">
       <div>
         <div class="ses-detail-label">Finale</div>
-        <div class="ses-detail-meta">7 tours · ${assignedParticipants.length} pilote${assignedParticipants.length>1?'s':''} assigné${assignedParticipants.length>1?'s':''}</div>
+        <div class="ses-detail-meta">${session.tours} tour${session.tours > 1 ? 's' : ''} · ${assignedParticipants.length} pilote${assignedParticipants.length>1?'s':''} assigné${assignedParticipants.length>1?'s':''}</div>
       </div>
       <button class="btn btn-primary btn-sm" id="ses-auto-fin-btn2">⚡ Auto Finale</button>
     </div>
