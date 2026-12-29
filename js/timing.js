@@ -13,11 +13,11 @@ import { requireAuth, isAdmin } from './auth.js';
 import { msToDisplay, inputToMs, msToFields, escHtml, parseTimeString, timecodeKey, buildYoutubeUrl, dedupeParticipants } from './utils.js';
 import { seasonYears } from './seasons.js';
 import { getActiveChampionship, getActiveChampionshipId } from './context.js';
-import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoints, compareInterimTiebreaker, computeSeriesSizes } from './calc.js';
+import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoints, compareInterimTiebreaker, computeSeriesSizes, finalGridOrder } from './calc.js';
 import { getChampionshipConfig } from './settings.js';
 import { refreshSessionCache } from './sessionCache.js';
 import { mirrorResult, mirrorClearResult } from './rtdb.js';
-import { compareSessionResult, positionsFromResults, orderPilots, finalGridOrder } from './timingOrder.js';
+import { compareSessionResult, positionsFromResults, orderPilots } from './timingOrder.js';
 
 // ─────────────────────────────────────────────────────────
 // ÉTAT LOCAL
@@ -920,23 +920,45 @@ async function loadPhaseInterim() {
       // avec interimPoints, le bonus de championnat lié à la place.
       _phaseInterim[r.driverId] = { pos: r.position, points: r.totalPoints };
     });
-    _finalGrid = session.type === 'FIN'
-      ? finalGridOrder(participants.map(p => p.driverId), await loadDemiResults(), _phaseInterim)
-      : null;
+    _finalGrid = session.type === 'FIN' ? await loadFinalGrid(_phaseInterim) : null;
   } catch (err) {
     console.warn('[timing] loadPhaseInterim failed', err);
   }
 }
 
-/** Une liste de résultats par demi-finale. */
-async function loadDemiResults() {
+/**
+ * Grille de la finale, calculée comme sur la page Sessions.
+ * @param {object} interim — { driverId → { pos } }
+ * @returns {{ positions: object, dfPos: object }}
+ */
+async function loadFinalGrid(interim) {
   const { collection, query, where, getDocs } = await import(
     'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
   );
-  return Promise.all(allSessions.filter(s => s.type === 'DF').map(async df => {
-    const snap = await getDocs(query(collection(db, 'results'), where('sessionId', '==', df.id)));
-    return snap.docs.map(d => d.data());
-  }));
+  const read = async (name, sessionId) => (await getDocs(
+    query(collection(db, name), where('sessionId', '==', sessionId))
+  )).docs.map(d => d.data());
+
+  const demis = await Promise.all(allSessions
+    .filter(s => s.type === 'DF')
+    .sort((a, b) => a.num - b.num)
+    .map(async df => {
+      const [engaged, res] = await Promise.all([read('sessionParticipants', df.id), read('results', df.id)]);
+      const byDriver = Object.fromEntries(res.map(r => [r.driverId, r]));
+      return engaged.map(p => ({
+        driverId: p.driverId,
+        ms: byDriver[p.driverId]?.ms ?? null,
+        status: byDriver[p.driverId]?.status ?? null,
+      }));
+    }));
+
+  const { order, dfPos } = finalGridOrder({
+    demis,
+    finalists: participants.map(p => p.driverId),
+    interimPos: Object.fromEntries(Object.entries(interim).map(([id, v]) => [id, v.pos])),
+    qualPerDF: getActiveChampionship()?.sessionConfig?.DF?.qualifiedPerDF || 4,
+  });
+  return { positions: Object.fromEntries(order.map((id, i) => [id, i + 1])), dfPos };
 }
 
 /**
@@ -946,7 +968,8 @@ async function loadDemiResults() {
  */
 function sortOptions(session) {
   const options = [
-    { id: 'auto',   label: 'Ordre par défaut' },
+    // En finale, l'ordre par défaut est celui de la grille.
+    { id: 'auto',   label: session.type === 'FIN' ? 'Grille de la finale' : 'Ordre par défaut' },
     { id: 'alpha',  label: 'Alphabétique' },
     { id: 'number', label: 'Numéro' },
   ];
@@ -959,9 +982,6 @@ function sortOptions(session) {
     } else if (allSessions.some(s => s.type === 'EC')) {
       options.push({ id: 'previous', label: 'Classement essais chrono' });
     }
-  } else if (session.type === 'FIN') {
-    // Même identifiant que l'intermédiaire : le choix suit d'une DF à la finale.
-    options.push({ id: 'interim', label: 'Grille : demi-finales puis manches' });
   } else if (['QF', 'DF'].includes(session.type)) {
     options.push({ id: 'interim', label: 'Intermédiaire des manches' });
   }
@@ -983,13 +1003,13 @@ function interimBeforeSession(session) {
 }
 
 function referencePositions(mode, session, interim) {
+  if (mode === 'auto') return _finalGrid?.positions ?? {};
   if (mode === 'previous') {
     if (session.num === 1) return positionsFromResults(_ecResults);
     const prev = allSessions.find(s => s.type === 'MQ' && s.num === session.num - 1);
     return positionsFromResults(_otherMqResults[prev?.id]);
   }
   if (mode === 'interim') {
-    if (session.type === 'FIN') return _finalGrid?.positions ?? {};
     return Object.fromEntries(Object.entries(interim).map(([driverId, v]) => [driverId, v.pos]));
   }
   return {};
@@ -1116,11 +1136,12 @@ function renderTimingTable() {
 
   const timed   = participants.filter(p => results[p.driverId]?.ms != null || SPECIAL_STATUSES.includes(results[p.driverId]?.status));
   const sortMode = sortOptions(session).some(o => o.id === untimedSort) ? untimedSort : 'auto';
-  const interim = sortMode === 'interim' ? interimBeforeSession(session) : {};
-  const dfPos = sortMode === 'interim' && session.type === 'FIN' ? _finalGrid?.dfPos ?? {} : {};
+  const isFinalGrid = sortMode === 'auto' && session.type === 'FIN' && _finalGrid != null;
+  const interim = sortMode === 'interim' || isFinalGrid ? interimBeforeSession(session) : {};
+  const dfPos = isFinalGrid ? _finalGrid.dfPos : {};
   const untimed = orderPilots(
     participants.filter(p => !results[p.driverId]?.ms && !SPECIAL_STATUSES.includes(results[p.driverId]?.status)),
-    sortMode, referencePositions(sortMode, session, interim), untimedReversed,
+    isFinalGrid ? 'previous' : sortMode, referencePositions(sortMode, session, interim), untimedReversed,
   );
 
   const sortedTimed = [...timed].sort((a, b) => {
@@ -1283,8 +1304,8 @@ function pilotRowUntimed(p, session, interim, dfPos) {
         .map(n => `<option value="${n}">${n}ème</option>`).join('')}
     </select>` : '';
 
-  // Affiché seulement avec le tri « Intermédiaire ». En finale, la place
-  // mise en avant est celle de la demi-finale.
+  // Affiché avec le tri « Intermédiaire » et sur la grille de la finale, où
+  // la place mise en avant est celle de la demi-finale.
   const ordinal = n => `${n}<sup>${n === 1 ? 'er' : 'e'}</sup>`;
   const chip = dfPos ? `${ordinal(dfPos)}&nbsp;DF` : interim ? ordinal(interim.pos) : '';
   const interimBadge = chip ? `
@@ -2053,9 +2074,7 @@ async function showStartingGrid(session) {
       const interim = await calcInterimStandings(db, allSessions, _activeRegulation);
       const byDriver = {};
       interim.forEach(r => { byDriver[r.driverId] = { pos: r.position }; });
-      const { positions } = finalGridOrder(
-        orderedPilots.map(p => p.driverId), await loadDemiResults(), byDriver,
-      );
+      const { positions } = await loadFinalGrid(byDriver);
       orderedPilots.sort((a, b) => positions[a.driverId] - positions[b.driverId]);
     }
 
