@@ -87,6 +87,7 @@ const CHANGELOG = [
     month: 'Décembre 2026',
     items: [
       'Chronométrage : choix de l\'ordre des pilotes à saisir (alphabétique, numéro, manche précédente, classement intermédiaire), avec inversion.',
+      'Chronométrage : avec le tri intermédiaire, la place et les points acquis s\'affichent à côté de chaque pilote à saisir.',
     ],
   },
   {
