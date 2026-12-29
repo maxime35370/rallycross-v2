@@ -42,6 +42,9 @@ let unsubResults   = null;
 // Ordre de la liste « À chronométrer » (préférence propre à l'appareil).
 let untimedSort     = localStorage.getItem('rx_timing_sort') || 'auto';
 let untimedReversed = localStorage.getItem('rx_timing_sort_reversed') === '1';
+// Pilote dont le champ « mm » vient de recevoir le focus automatiquement.
+let _autoFocused = null;
+
 // Classement intermédiaire après les manches, pour QF/DF/Finale :
 // driverId -> { pos, points }.
 let _phaseInterim = {};
@@ -1109,6 +1112,8 @@ function renderTimingTable() {
     return sortVal(ra) - sortVal(rb);
   });
 
+  const draft = captureDraft(content, session.id);
+  content.dataset.sessionId = session.id;
   content.innerHTML = `
     <div class="tim-mobile-toggle" id="tim-mobile-toggle">
       <button class="tim-toggle-btn is-active" data-panel="untimed">
@@ -1153,6 +1158,27 @@ function renderTimingTable() {
   `;
 
   bindTimingEvents(session);
+  restoreDraft(content, draft);
+}
+
+// Chaque enregistrement re-rend la table : on garde les temps en cours de
+// frappe et le champ actif, sinon le focus repart en haut de la page.
+function captureDraft(content, sessionId) {
+  if (content.dataset.sessionId !== sessionId) return null;
+  const inputs = [...content.querySelectorAll('.tim-input')];
+  const key = el => ({ driverId: el.dataset.driverId, field: el.dataset.field });
+  const active = document.activeElement;
+  return {
+    values: inputs.filter(el => el.value !== '').map(el => ({ ...key(el), value: el.value })),
+    focus: inputs.includes(active) ? key(active) : null,
+  };
+}
+
+function restoreDraft(content, draft) {
+  if (!draft) return;
+  const find = d => content.querySelector(`.tim-input[data-driver-id="${d.driverId}"][data-field="${d.field}"]`);
+  draft.values.forEach(d => { const el = find(d); if (el) el.value = d.value; });
+  if (draft.focus) find(draft.focus)?.focus();
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1433,31 +1459,48 @@ function bindTimingEvents(session) {
   }
 
   content.querySelectorAll('.tim-input').forEach(input => {
-    input.addEventListener('keydown', e => {
-      if (e.key !== 'Enter') return;
-      e.preventDefault();
-      const driverId = input.dataset.driverId;
-      const field    = input.dataset.field;
-      if (field === 'min') {
-        content.querySelector(`.tim-sec[data-driver-id="${driverId}"]`)?.focus();
-      } else if (field === 'sec') {
-        content.querySelector(`.tim-ms[data-driver-id="${driverId}"]`)?.focus();
-      } else if (field === 'ms') {
-        onSaveTime(driverId, session);
+    const driverId = input.dataset.driverId;
+    const field    = input.dataset.field;
+    let autoSave   = null;
+
+    // Enregistre le temps puis passe au « mm » du pilote suivant. Le focus
+    // est déplacé avant l'enregistrement, qui re-rend la table.
+    const commit = () => {
+      clearTimeout(autoSave);
+      if (readTime(driverId) !== null) {
         const rows = [...content.querySelectorAll('.tim-row--untimed')];
         const idx  = rows.findIndex(r => r.dataset.driverId === driverId);
-        if (idx !== -1 && rows[idx + 1]) {
-          rows[idx + 1].querySelector('.tim-min')?.focus();
+        const next = rows[idx + 1] ?? rows[0];
+        if (next && next.dataset.driverId !== driverId) {
+          next.querySelector('.tim-min')?.focus();
+          _autoFocused = next.dataset.driverId;
         }
+      }
+      onSaveTime(driverId, session);
+    };
+
+    input.addEventListener('keydown', e => {
+      const isTab = e.key === 'Tab' && !e.shiftKey;
+      // La saisie des 3 chiffres a déjà avancé au pilote suivant : la
+      // tabulation tapée par réflexe ne doit pas sauter à « ss ».
+      const extraTab = isTab && field === 'min' && !input.value && _autoFocused === driverId;
+      _autoFocused = null;
+      if (extraTab) { e.preventDefault(); return; }
+
+      if (field === 'ms' && (isTab || e.key === 'Enter')) {
+        e.preventDefault();
+        commit();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const nextField = field === 'min' ? 'tim-sec' : 'tim-ms';
+        content.querySelector(`.${nextField}[data-driver-id="${driverId}"]`)?.focus();
       }
     });
 
-    if (input.dataset.field === 'ms') {
-      input.addEventListener('input', e => {
-        if (e.target.value.length >= 3) {
-          const driverId = input.dataset.driverId;
-          setTimeout(() => onSaveTime(driverId, session), 200);
-        }
+    if (field === 'ms') {
+      input.addEventListener('input', () => {
+        clearTimeout(autoSave);
+        if (input.value.length >= 3) autoSave = setTimeout(commit, 200);
       });
     }
   });
@@ -1467,7 +1510,8 @@ function bindTimingEvents(session) {
 // ACTIONS TEMPS / STATUTS
 // ─────────────────────────────────────────────────────────
 
-async function onSaveTime(driverId, session) {
+/** Temps saisi en ms ; undefined si les champs sont vides, null s'il est invalide. */
+function readTime(driverId) {
   const content = document.getElementById('tim-content');
   const minEl = content?.querySelector(`.tim-min[data-driver-id="${driverId}"]`);
   const secEl = content?.querySelector(`.tim-sec[data-driver-id="${driverId}"]`);
@@ -1480,7 +1524,13 @@ async function onSaveTime(driverId, session) {
   if (!min && !sec && !ms) return;
 
   const totalMs = inputToMs(min || '0', sec || '0', ms || '0');
-  if (totalMs === null || totalMs <= 0) {
+  return totalMs > 0 ? totalMs : null;
+}
+
+async function onSaveTime(driverId, session) {
+  const totalMs = readTime(driverId);
+  if (totalMs === undefined) return;
+  if (totalMs === null) {
     toast('Temps invalide — vérifiez les secondes (0-59) et les millisecondes (0-999)', 'error');
     return;
   }

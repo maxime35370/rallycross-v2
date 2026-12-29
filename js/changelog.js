@@ -88,6 +88,7 @@ const CHANGELOG = [
     items: [
       'Chronométrage : choix de l\'ordre des pilotes à saisir (alphabétique, numéro, manche précédente, classement intermédiaire), avec inversion.',
       'Chronométrage : avec le tri intermédiaire, la place et les points acquis s\'affichent à côté de chaque pilote à saisir.',
+      'Chronométrage : après un temps, le curseur passe au pilote suivant (Tab, Entrée ou 3 chiffres de millisecondes).',
     ],
   },
   {
