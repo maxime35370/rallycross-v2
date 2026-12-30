@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getCategoryGroups, parseGroups, groupOf, scopeSessions, planGroupPhases, getMeetingGroups, meetingInGroup } from '../js/groups.js';
+import { sortByGroup, getCategoryGroups, parseGroups, groupOf, scopeSessions, planGroupPhases, getMeetingGroups, meetingInGroup } from '../js/groups.js';
 import { buildInterimFromData } from '../js/calc.js';
 
 const groups = ['WRX', 'Euro RX'];
@@ -97,5 +97,14 @@ describe('choix par meeting', () => {
 
   it('ne change rien sans championnats séparés', () => {
     expect(meetingInGroup(champ, meeting(), 'D3', '')).toBe(true);
+  });
+});
+
+describe('sortByGroup', () => {
+  it('garde les ½ d’un championnat ensemble, puis les finales', () => {
+    const s = (type, num, group) => ({ id: `${type}${num ?? ''}${group ?? ''}`, type, num, group });
+    const list = [s('MQ', 1), s('DF', 1, 'Euro RX'), s('DF', 1, 'WRX'), s('DF', 2, 'WRX'), s('DF', 2, 'Euro RX'), s('FIN', null, 'WRX'), s('FIN', null, 'Euro RX')];
+    expect(sortByGroup(list, ['WRX', 'Euro RX']).map(x => x.id)).toEqual(
+      ['MQ1', 'DF1WRX', 'DF2WRX', 'DF1Euro RX', 'DF2Euro RX', 'FINWRX', 'FINEuro RX']);
   });
 });

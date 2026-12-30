@@ -17,7 +17,7 @@ import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoint
 import { getChampionshipConfig } from './settings.js';
 import { refreshSessionCache } from './sessionCache.js';
 import { mirrorResult, mirrorClearResult } from './rtdb.js';
-import { getMeetingGroups, scopeSessions, loadGroupChoices, groupOf } from './groups.js';
+import { getCategoryGroups, getMeetingGroups, scopeSessions, sortByGroup, loadGroupChoices, groupOf } from './groups.js';
 import { compareSessionResult, positionsFromResults, orderPilots } from './timingOrder.js';
 
 // ─────────────────────────────────────────────────────────
@@ -904,7 +904,7 @@ function renderSessionSelect() {
   const sel = document.getElementById('tim-session');
   if (!sel) return;
   sel.innerHTML = `<option value="">— Session —</option>`;
-  allSessions.forEach(s => {
+  sortByGroup(allSessions, getCategoryGroups(getActiveChampionship(), selectedCategory)).forEach(s => {
     const label = s.type === 'MQ' ? `MQ${s.num}`
       : s.type === 'DF' ? `DF${s.num}`
       : s.type;
