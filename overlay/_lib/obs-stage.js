@@ -66,7 +66,7 @@ export function stageIsStale(stageDoc, exists, now = Date.now()) {
 
 /** Libellés lisibles des réglages pour l'indicateur « ce qui change ». */
 export const DIFF_LABEL = {
-  scene: 'scène', championshipId: 'championnat', meetingId: 'meeting', category: 'catégorie',
+  scene: 'scène', championshipId: 'championnat', meetingId: 'meeting', category: 'catégorie', group: 'championnat (groupe)',
   sessionType: 'phase', sessionNum: 'n° de phase', standingsMode: 'classement', headerText: 'en-tête',
   nextText: 'texte « à suivre »', graphMode: 'graphique', predict: 'prédiction', videoLayout: 'placement vidéo',
   videoSource: 'source vidéo', videoVolume: 'volume', fiche: 'fiche / duel', pronosticId: 'pronostic',

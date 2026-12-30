@@ -247,6 +247,10 @@
       <div class="card">
         <h3>Catégorie <span class="n" id="catN">—</span></h3>
         <div class="btns" id="cats"></div>
+        <div id="groupRow" style="display:none;margin-top:10px">
+          <div class="note">Championnat affiché (les manches se courent ensemble, le reste est séparé).</div>
+          <div class="btns" id="groups"></div>
+        </div>
       </div>
       <div class="card">
         <h3>Phase / Session <span class="n" id="phN">—</span></h3>
@@ -472,7 +476,8 @@
 <script type="module">
   import { initFirebase, fsQuery, watchQuery, watchSessionResults, getDocById, watchDoc } from './_lib/obs-firebase.js';
   import { watchControl, setControl, sessionKey, DEFAULT_CONTROL } from './_lib/obs-control.js';
-  import { getSessions, findSession, getGridOrder, getInterim, getParticipants, computePronoWinner, pronoWatchSessionIds, getQualifCutoff, getEcRank, getMqRank, getPhaseRank, getDriverStrength } from './_lib/obs-data.js';
+  import { getSessions, findSession, getGridOrder, getInterim, getParticipants, computePronoWinner, pronoWatchSessionIds, getQualifCutoff, getEcRank, getMqRank, getPhaseRank, getDriverStrength, setOverlayGroup, overlayGroup, getGroupChoices } from './_lib/obs-data.js';
+  import { getCategoryGroups, groupOf } from '../js/groups.js';
   import { watchPronostics, watchVotes, createPronostic, updatePronostic, openPronostic, closePronostic, revealPronostic, deletePronostic, meetingVoteBilan, updateMeetingScores, updateSeasonTwitchScores, getTwitchProfile, archiveSeasonTwitchScores, listSeasonArchives } from './_lib/obs-pronostics.js';
   import { qrDataUrl, spectatorUrl } from './_lib/obs-qr.js';
   import { watchAutoStates, setAutoEnabled, forceAdvanceStep, runAutoTick } from './_lib/obs-prono-auto.js';
@@ -534,6 +539,16 @@
     document.getElementById('cats').innerHTML = categories.map(c => `<div class="b" data-cat="${c.id}">${c.name}</div>`).join('');
     document.querySelectorAll('#cats .b').forEach(b => b.onclick = () => { push({ category: b.dataset.cat }); paint(); renderPronoList(); loadPredictDrivers(); });
   }
+  // Choix du championnat : seulement si la catégorie en sépare plusieurs.
+  function renderGroups() {
+    setOverlayGroup(champ, state.group);
+    const groups = getCategoryGroups(champ, state.category);
+    const current = overlayGroup(state.category);
+    document.getElementById('groupRow').style.display = groups.length ? '' : 'none';
+    const box = document.getElementById('groups');
+    box.innerHTML = groups.map(g => `<div class="b ${g === current ? 'on' : ''}" data-group="${pEsc(g)}">${pEsc(g)}</div>`).join('');
+    box.querySelectorAll('.b').forEach(b => b.onclick = () => { push({ group: b.dataset.group }); paint(); loadPredictDrivers(); });
+  }
   function renderPhases() {
     document.getElementById('phases').innerHTML = phases.map(p => `<div class="b" data-ph="${p.t}-${p.n}">${p.l}</div>`).join('');
     document.querySelectorAll('#phases .b').forEach(b => b.onclick = () => { const [t, n] = b.dataset.ph.split('-'); push({ sessionType: t, sessionNum: +n }); paint(); loadPredictDrivers(); });
@@ -577,7 +592,10 @@
   // ---------- RENDU UI ----------
   // nom affichable de la catégorie courante (les boutons portent l'id = valeur des sessions)
   const catName = () => categories.find(c => c.id === state.category)?.name || state.category || '—';
+  // avec le championnat séparé, quand il y en a un
+  const catGroupName = () => [catName(), overlayGroup(state.category)].filter(Boolean).join(' · ');
   function paint() {
+    renderGroups();
     document.querySelectorAll('#scenes .b').forEach(b => b.classList.toggle('on', b.dataset.scene === state.scene));
     document.querySelectorAll('#cats .b').forEach(b => b.classList.toggle('on', b.dataset.cat === state.category));
     document.querySelectorAll('#phases .b').forEach(b => b.classList.toggle('on', b.dataset.ph === `${state.sessionType}-${state.sessionNum}`));
@@ -669,6 +687,7 @@
   // Liste des pilotes pour le bandeau prédiction : engagés de la session courante
   // (repli sur les engagés de la 1re session si la session ciblée n'a pas encore d'engagés).
   let predictDrivers = [], lastPredSelKey = '';
+  let sessionDrivers = [];   // engagés de la session, tous championnats
   async function loadPredictDrivers() {
     const sel = document.getElementById('predDrv');
     if (!sel) return;
@@ -682,7 +701,15 @@
         if (!parts.length && sessions.length) parts = await getParticipants(sessions[0].id);
       } catch { parts = []; }
     }
-    predictDrivers = parts.slice().sort((a, b) => (Number(a.carNumber) || 0) - (Number(b.carNumber) || 0));
+    sessionDrivers = parts.slice().sort((a, b) => (Number(a.carNumber) || 0) - (Number(b.carNumber) || 0));
+    // bandeau, fiche et duel : pilotes du championnat affiché
+    predictDrivers = sessionDrivers;
+    const groups = getCategoryGroups(champ, state.category);
+    if (groups.length) {
+      const { groupByDriver } = await getGroupChoices(state.meetingId, state.category).catch(() => ({ groupByDriver: {} }));
+      const current = overlayGroup(state.category);
+      predictDrivers = sessionDrivers.filter(p => groupOf(p.driverId, groupByDriver, groups) === current);
+    }
     const opts = predictDrivers.map(p => `<option value="${p.driverId}">N°${p.carNumber} ${(p.lastName || '').toUpperCase()}</option>`).join('');
     sel.innerHTML = '<option value="">— Choisir un pilote —</option>' + opts;
     if (predictDrivers.some(p => p.driverId === cur)) sel.value = cur;
@@ -691,7 +718,7 @@
     const f1 = document.getElementById('fiche1'), f2 = document.getElementById('fiche2');
     if (f1) { f1.innerHTML = '<option value="">— Pilote 1 —</option>' + opts; if (predictDrivers.some(p => p.driverId === f.driverId1)) f1.value = f.driverId1; }
     if (f2) { f2.innerHTML = '<option value="">— Pilote 2 (duel, optionnel) —</option>' + opts; if (predictDrivers.some(p => p.driverId === f.driverId2)) f2.value = f.driverId2; }
-    lastPredSelKey = [state.meetingId, state.category, state.sessionType, state.sessionNum].join('|');
+    lastPredSelKey = [state.meetingId, state.category, state.group, state.sessionType, state.sessionNum].join('|');
     // le vivier du composer pronostic suit la catégorie + phase sélectionnées
     pronoRemoved.clear(); renderPronoComposer();
   }
@@ -787,7 +814,7 @@
     const phase = t === 'EC' ? 'Essais chronos' : t === 'MQ' ? 'Manche ' + n
       : t === 'QF' ? 'Quart ' + n : t === 'DF' ? 'Demi-finale ' + (n === 1 ? 'A' : 'B')
       : t === 'FIN' ? 'Finale' : (t || '');
-    return (phase + ' · ' + catName()).toUpperCase();
+    return (phase + ' · ' + (['QF', 'DF', 'FIN'].includes(t) ? catGroupName() : catName())).toUpperCase();
   }
   // Carte partageable : layout des lignes. Hauteur du canvas DYNAMIQUE pour tenir
   // le classement complet (largeur 1080 fixe, propre pour Insta/FB/X).
@@ -1243,8 +1270,13 @@
   function interimManche() { return state.sessionType === 'MQ' ? (state.sessionNum || 2) : 2; }
 
   function autoTitle() {
-    const cat = catName();
-    switch (document.getElementById('pronoType').value) {
+    const type = document.getElementById('pronoType').value;
+    const group = overlayGroup(state.category);
+    const phase = ['QF', 'DF', 'FIN'].includes(state.sessionType);
+    // le championnat est nommé quand la question ne porte que sur lui
+    const cat = group && (['interim_m2', 'interim_final', 'df_winner', 'final_winner'].includes(type) || phase)
+      ? catGroupName() : catName();
+    switch (type) {
       case 'manche_winner': return `Qui gagne ${phaseLabelLong()} ${cat} ?`;
       case 'interim_m2':    return `Qui sera leader du classement intermédiaire ${cat} après la manche ${interimManche()} ?`;
       case 'interim_final': {
@@ -1274,11 +1306,21 @@
       default:              return { kind: 'manual' };
     }
   }
-  function pronoIncluded() { return predictDrivers.filter(p => !pronoRemoved.has(p.driverId)); }
+  // Les demies et finales existent une fois par championnat : on note laquelle.
+  function withGroup(target) {
+    const group = overlayGroup(state.category);
+    return group && ['QF', 'DF', 'FIN'].includes(target.sessionType) ? { ...target, group } : target;
+  }
+  // Manches et essais : tout le plateau court. Sinon : le championnat affiché.
+  function pronoPool() {
+    const type = document.getElementById('pronoType').value;
+    return ['manche_winner', 'serie_winner', 'ec_best', 'custom'].includes(type) ? sessionDrivers : predictDrivers;
+  }
+  function pronoIncluded() { return pronoPool().filter(p => !pronoRemoved.has(p.driverId)); }
 
   function renderPronoComposer() {
     const box = document.getElementById('pronoChips'); if (!box) return;
-    if (!predictDrivers.length) {
+    if (!pronoPool().length) {
       box.innerHTML = '<span class="pempty">Sélectionne une catégorie + une phase ci-dessus pour charger les pilotes.</span>';
     } else {
       const inc = pronoIncluded();
@@ -1295,7 +1337,7 @@
     if (rm) { pronoRemoved.add(rm.dataset.prm); renderPronoComposer(); return; }
     if (e.target.closest('#pronoReset')) { pronoRemoved.clear(); renderPronoComposer(); }
   });
-  document.getElementById('pronoType').onchange = () => { const t = autoTitle(); const q = document.getElementById('pronoQ'); q.value = t; lastAutoTitle = t; };
+  document.getElementById('pronoType').onchange = () => { const t = autoTitle(); const q = document.getElementById('pronoQ'); q.value = t; lastAutoTitle = t; renderPronoComposer(); };
 
   document.getElementById('pronoCreate').onclick = async () => {
     const inc = pronoIncluded();
@@ -1307,7 +1349,7 @@
         question: q, type,
         category: state.category, meetingId: state.meetingId, championshipId: state.championshipId,
         options: inc.map(p => ({ driverId: p.driverId, num: String(p.carNumber ?? ''), name: (p.lastName || '').trim() })),
-        resultTarget: pronoTargetFor(type),
+        resultTarget: withGroup(pronoTargetFor(type)),
       });
       lastAutoTitle = ''; document.getElementById('pronoQ').value = ''; renderPronoComposer();
     } catch (err) { flashErr('Création refusée : ' + (err.code || err.message)); }
@@ -1746,7 +1788,7 @@
     paint();
     renderPrep();
     // recharge la liste pilotes si la session ciblée a changé (depuis une autre régie / au 1er chargement)
-    const selKey = [state.meetingId, state.category, state.sessionType, state.sessionNum].join('|');
+    const selKey = [state.meetingId, state.category, state.group, state.sessionType, state.sessionNum].join('|');
     if (selKey !== lastPredSelKey) loadPredictDrivers();
     applyingRemote = false;
   }

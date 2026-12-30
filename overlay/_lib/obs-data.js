@@ -14,6 +14,7 @@ import {
 } from '../../js/calc.js';
 import { msToDisplay } from '../../js/utils.js';
 import { getCachedResults } from '../../js/sessionCache.js';
+import { getCategoryGroups, scopeSessions } from '../../js/groups.js';
 
 // ─────────────────────────────────────────────────────────
 // HELPERS
@@ -26,9 +27,61 @@ const sessionRank = s => (PHASE_ORDER[s?.type] ?? 9) * 100 + (s?.num ?? 1);
 /** Filtre les sessions jusqu'à `upTo` inclus (selon l'ordre EC<MQ<QF<DF<FIN). */
 const upToSessions = (sessions, upTo) => upTo ? sessions.filter(s => sessionRank(s) <= sessionRank(upTo)) : sessions;
 
-export function getSessions(meetingId, category) {
-  return fsQuery('sessions', [['meetingId', '==', meetingId], ['category', '==', category]]);
+// ─────────────────────────────────────────────────────────
+// CHAMPIONNATS SÉPARÉS APRÈS LES MANCHES (ex. WRX / Euro RX)
+// La régie en affiche un à la fois : on mémorise lequel (cf. js/groups.js).
+// ─────────────────────────────────────────────────────────
+
+let _groupReg = null, _group = '';
+const _choicesCache = new Map();   // meeting|cat → { at, promise }
+const CHOICES_TTL_MS = 30 * 1000;
+
+export function setOverlayGroup(regulation, group) {
+  _groupReg = regulation;
+  _group = group || '';
 }
+
+/** Championnat affiché pour cette catégorie ('' si elle n'en a qu'un). */
+export function overlayGroup(category) {
+  const groups = getCategoryGroups(_groupReg, category);
+  return groups.includes(_group) ? _group : groups[0] || '';
+}
+
+/** Choix faits aux engagements : { groupByDriver, driverIds }. */
+export function getGroupChoices(meetingId, category) {
+  const key = meetingId + '|' + category;
+  const hit = _choicesCache.get(key);
+  if (hit && Date.now() - hit.at < CHOICES_TTL_MS) return hit.promise;
+  const promise = fsQuery('engagements', [['meetingId', '==', meetingId], ['category', '==', category]])
+    .then(rows => {
+      const groupByDriver = {};
+      rows.forEach(e => { if (e.group) groupByDriver[e.driverId] = e.group; });
+      return { groupByDriver, driverIds: rows.map(e => e.driverId) };
+    });
+  _choicesCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => _choicesCache.delete(key));
+  return promise;
+}
+
+/**
+ * Sessions d'une catégorie, vues par un championnat.
+ * @param {string|null} [group] absent → celui affiché ; null → toutes les sessions.
+ */
+export async function getSessions(meetingId, category, group) {
+  const sessions = await fsQuery('sessions', [['meetingId', '==', meetingId], ['category', '==', category]]);
+  const groups = group === null ? [] : getCategoryGroups(_groupReg, category);
+  if (!groups.length) return sessions;
+  const { groupByDriver, driverIds } = await getGroupChoices(meetingId, category);
+  const chosen = groups.includes(group) ? group : overlayGroup(category);
+  return scopeSessions(sessions, groups, chosen, groupByDriver, driverIds);
+}
+
+/** Pilotes du championnat affiché, ou null si la catégorie n'en a qu'un. */
+const membersOf = sessions => {
+  const members = sessions.find(s => s.groupMembers)?.groupMembers;
+  return members ? new Set(members) : null;
+};
+const onlyMembers = (rows, members) => members ? rows.filter(r => members.has(r.driverId)) : rows;
 export async function getResults(sessionId) {
   // Manche déjà complète (EC/MQ/QF/DF/FIN) : 1 document de cache au lieu
   // de N — voir js/sessionCache.js. Absent (manche en cours) → requête
@@ -69,7 +122,7 @@ export function sortRace(results) {
  */
 export async function pronoWatchSessionIds(prono) {
   const t = prono?.resultTarget || {};
-  const sessions = await getSessions(prono.meetingId, prono.category);
+  const sessions = await getSessions(prono.meetingId, prono.category, t.kind === 'session' ? t.group : null);
   if (t.kind === 'session') {
     const s = findSession(sessions, t.sessionType, t.sessionNum);
     return s ? [s.id] : [];
@@ -90,7 +143,7 @@ export async function pronoWatchSessionIds(prono) {
  * leader tant qu'une manche est en cours de saisie). Nécessite le règlement (points).
  */
 async function interimStandingsAfter(meetingId, category, regulation, mqNum) {
-  const sessions = await getSessions(meetingId, category);
+  const sessions = await getSessions(meetingId, category, null);
   const mqs = sessions.filter(s => s.type === 'MQ').sort((a, b) => (a.num ?? 0) - (b.num ?? 0));
   const upToMqs = mqs.filter(s => (s.num ?? 0) <= mqNum);
   if (upToMqs.length < mqNum) return null;   // pas encore assez de manches créées
@@ -123,7 +176,7 @@ export async function computePronoWinner(prono, regulation) {
   const optIds = new Set(opts.map(o => o.driverId));
 
   if (t.kind === 'session') {
-    const sessions = await getSessions(prono.meetingId, prono.category);
+    const sessions = await getSessions(prono.meetingId, prono.category, t.group);
     const s = findSession(sessions, t.sessionType, t.sessionNum);
     if (!s) return null;
     const [results, participants] = await Promise.all([getResults(s.id), getParticipants(s.id)]);
@@ -193,9 +246,9 @@ async function calcPhasePoints(session, regulation, participantsPromise) {
 // POINTS D'UN MEETING (interim + QF + DF + FIN) — copie de championship.js
 // ─────────────────────────────────────────────────────────
 
-export async function getMeetingPoints(meetingId, category, regulation, upTo) {
+export async function getMeetingPoints(meetingId, category, regulation, upTo, group) {
   // upTo : ne compter que les sessions jusqu'à celle affichée (intermédiaire + QF/DF/FIN antérieurs)
-  const sessions = upToSessions(await getSessions(meetingId, category), upTo);
+  const sessions = upToSessions(await getSessions(meetingId, category, group), upTo);
   if (!sessions.length) return [];
 
   // Intermédiaire + phases (QF/DF/FIN) calculés en parallèle (lectures Firestore concurrentes).
@@ -227,7 +280,8 @@ export async function getMeetingPoints(meetingId, category, regulation, upTo) {
     });
   });
 
-  return Object.values(driverMap)
+  // Meeting sans phases séparées : ne garder que les pilotes du championnat.
+  return onlyMembers(Object.values(driverMap), membersOf(sessions))
     .map(d => ({ ...d, total: d.interim + d.qf + d.df + d.fin }))
     .filter(d => d.total > 0);
 }
@@ -319,7 +373,7 @@ export async function getCumulBefore(meetingId, category, regulation, currentSes
   };
   ecRows.forEach(r => add(r, r.bonusPoints ?? 0));
   perManche.forEach(rows => rows.forEach(r => { if (r.points != null) add(r, r.points); }));
-  return Object.values(map);
+  return onlyMembers(Object.values(map), membersOf(sessions));
 }
 
 /**
@@ -341,7 +395,8 @@ export async function getInterimEvolution(meetingId, category, regulation, upTo)
   if (doneIdx.length < 2) return { series: [], drivers: [] };   // graphique pertinent ≥ 2 manches
   const info = {};
   perManche.forEach(rows => rows.forEach(r => { if (!info[r.driverId]) info[r.driverId] = { carNumber: r.carNumber, lastName: r.lastName }; }));
-  const drivers = Object.keys(info).map(id => {
+  const members = membersOf(sessions);
+  const drivers = Object.keys(info).filter(id => !members || members.has(id)).map(id => {
     let acc = ec[id] ?? 0;
     const pts = doneIdx.map(i => { acc += (perManche[i].find(x => x.driverId === id)?.points ?? 0); return acc; });
     return { carNumber: info[id].carNumber, lastName: info[id].lastName, pts };
@@ -365,9 +420,9 @@ async function getChampionshipPenalties(championshipId) {
   } catch { return {}; }
 }
 
-export async function getChampionshipStandings(meetings, category, regulation) {
+export async function getChampionshipStandings(meetings, category, regulation, group) {
   // Points de chaque meeting en parallèle (au lieu d'enchaîner les lectures une par une).
-  const perMeeting = await Promise.all(meetings.map(m => getMeetingPoints(m.id, category, regulation)));
+  const perMeeting = await Promise.all(meetings.map(m => getMeetingPoints(m.id, category, regulation, undefined, group)));
   const champMap = {};
   meetings.forEach((m, i) => {
     perMeeting[i].forEach(d => {
@@ -401,7 +456,7 @@ export async function getChampionshipStandings(meetings, category, regulation) {
  * @returns {Promise<Object>} { driverId: rangDeForce (1 = favori) }
  */
 export async function getDriverStrength(meetingId, category, meetings, regulation) {
-  const sessions = await getSessions(meetingId, category);
+  const sessions = await getSessions(meetingId, category, null);
   // Forme du meeting : intermédiaire si dispo (≥ 2 manches), sinon essais chronos.
   const meetingRank = {};
   try {
@@ -414,7 +469,7 @@ export async function getDriverStrength(meetingId, category, meetings, regulatio
   }
   // Championnat (saison) : base de fond.
   const champRank = {};
-  try { (await getChampionshipStandings(meetings || [], category, regulation))
+  try { (await getChampionshipStandings(meetings || [], category, regulation, null))
     .forEach(d => { if (d.position != null) champRank[d.driverId] = d.position; }); } catch {}
   // Pondération : forme du meeting 60%, championnat 40% (l'un des deux si l'autre manque).
   const blended = [];
@@ -475,7 +530,7 @@ export async function getGridOrder(session, meetingSessions, regulation, meeting
     if (!past.length) return [...raw].sort(numDesc).map(toSlot);
     // Points cumulés des meetings précédents — meetings traités en parallèle, puis fusion (additive).
     const partials = await Promise.all(past.map(async m => {
-      const ms = await getSessions(m.id, session.category);
+      const ms = await getSessions(m.id, session.category, null);
       if (!ms.length) return {};
       const local = {};
       const dfs = ms.filter(s => s.type === 'DF');

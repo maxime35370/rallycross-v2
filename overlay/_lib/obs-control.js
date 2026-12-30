@@ -17,6 +17,7 @@ export const DEFAULT_CONTROL = {
   championshipId:'',
   meetingId:     '',
   category:      '',            // ex. 'Supercar'
+  group:         '',            // championnat affiché quand la catégorie en sépare deux (ex. 'Euro RX')
   sessionType:   'MQ',          // 'EC' | 'MQ' | 'DF' | 'FIN'
   sessionNum:    1,             // num de manche (MQ 1..4) ou demi (DF 1..2)
   standingsMode: 'interim',     // 'interim' | 'meeting' | 'championship'
@@ -85,5 +86,6 @@ export async function setControl(patch, docId = CTRL_ID) {
  * que s'il correspond à la sélection courante.
  */
 export function sessionKey(s) {
-  return [s.meetingId, s.category, s.sessionType, s.sessionNum].join('|');
+  const base = [s.meetingId, s.category, s.sessionType, s.sessionNum];
+  return (s.group ? [...base, s.group] : base).join('|');
 }
