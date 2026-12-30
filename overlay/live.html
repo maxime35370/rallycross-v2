@@ -19,6 +19,7 @@
     getSessions, getResults, getParticipants, findSession, sortRace, getInterim, getInterimLive, getInterimBefore,
     getCumulBefore, getInterimEvolution, getChampionshipStandings, getMeetingPoints, getMeetingStandings, getGridOrder, getGridLayout,
     getFicheData, getQualifCutoff, getEcRank, getMqRank, getPhaseRank,
+    setOverlayGroup, overlayGroup,
   } from './_lib/obs-data.js';
   import { renderScene, countdownText } from './_lib/obs-scenes.js';
   import { buildPrediction } from './_lib/obs-predict.js';
@@ -351,7 +352,7 @@
   // l'épreuve → calculé une seule fois, réutilisé à chaque changement de scène.
   // (Pour forcer un recalcul — ex. édition d'un meeting passé — recharger la source OBS.)
   async function championshipBaseline(reg, meetingId, category) {
-    const key = reg.id + '|' + category + '|' + meetingId;
+    const key = reg.id + '|' + category + '|' + meetingId + '|' + overlayGroup(category);
     if (baselineCache.has(key)) return baselineCache.get(key);
     const all = await meetingsOf(reg);
     const standings = await getChampionshipStandings(all.filter(m => m.id !== meetingId), category, reg).catch(() => []);
@@ -372,12 +373,12 @@
   const OUT_STATUS = new Set(['DNF', 'DSQ_RACE', 'DNS', 'DSQ']);
 
   async function cumulBeforeOf(ctrl, reg, session) {
-    const k = [ctrl.meetingId, ctrl.category, session.type, session.num].join('|');
+    const k = [ctrl.meetingId, ctrl.category, session.type, session.num].join('|') + '|' + overlayGroup(ctrl.category);
     if (!cumulBeforeCache.has(k)) cumulBeforeCache.set(k, await getCumulBefore(ctrl.meetingId, ctrl.category, reg, session).catch(() => []));
     return cumulBeforeCache.get(k);
   }
   async function champBaseOf(ctrl, reg) {
-    const k = ctrl.meetingId + '|' + ctrl.category;
+    const k = ctrl.meetingId + '|' + ctrl.category + '|' + overlayGroup(ctrl.category);
     if (!champBaseCache.has(k)) {
       const all = await meetingsOf(reg);
       const perM = await Promise.all(all.map(m => m.id === ctrl.meetingId
@@ -543,6 +544,7 @@
 
     const reg = await resolveRegulation(ctrl.championshipId);
     if (!alive()) return;                       // 2e clic arrivé pendant l'attente → ce reload est périmé
+    setOverlayGroup(reg, ctrl.group);
     if (!reg || !ctrl.meetingId || !ctrl.category) {
       root.innerHTML = renderScene(ctrl.scene, { headerText: ctrl.headerText, category: ctrl.category, nextText: ctrl.nextText, countdownEnd: ctrl.countdownEnd });
       if (ctrl.scene === 'next-heat') startSimpleCd(ctrl);
@@ -555,12 +557,17 @@
     const catName  = catLabel(reg, ctrl.category);   // nom affichable (la requête utilise ctrl.category = id)
     const meeting  = await getDocById('meetings', ctrl.meetingId).catch(() => null);
     // en-tête : texte saisi, sinon par défaut « Circuit · Catégorie · Phase »
-    const headerText = ctrl.headerText || [meeting?.location, catName, sLabel].filter(Boolean).join(' · ');
+    // Championnat séparé : nommé sur les phases finales et sur ses classements
+    // (les manches, elles, se courent tous ensemble).
+    const group = overlayGroup(ctrl.category);
+    const groupCat = [catName, group].filter(Boolean).join(' · ');
+    const phaseCat = ['QF', 'DF', 'FIN'].includes(ctrl.sessionType) ? groupCat : catName;
+    const headerText = ctrl.headerText || [meeting?.location, phaseCat, sLabel].filter(Boolean).join(' · ');
 
     // Scène "Fiche pilote / Duel" : 1 pilote → fiche ; 2 → duel (même catégorie).
     if (ctrl.scene === 'fiche') {
       const ids = [ctrl.fiche?.driverId1, ctrl.fiche?.driverId2].filter(Boolean);
-      const fHeader = ctrl.headerText || [meeting?.location, catName].filter(Boolean).join(' · ');
+      const fHeader = ctrl.headerText || [meeting?.location, groupCat].filter(Boolean).join(' · ');
       const fd = await getFicheData(ctrl.meetingId, ctrl.category, reg, ids, await meetingsOf(reg)).catch(() => ({ drivers: [] }));
       if (!alive()) return;                     // 2e clic pendant getFicheData → ne pas écraser la nouvelle scène
       root.innerHTML = renderScene('fiche', { headerText: fHeader, category: catName, drivers: fd.drivers });
@@ -613,7 +620,7 @@
         const todo = order.filter(o => !hasRun(o.driverId)).map((o, i) => ({ pos: i + 1, carNumber: o.carNumber, lastName: o.lastName }));
         const data = {
           mode: ctrl.sessionType === 'EC' ? 'ec' : 'mq',
-          headerText, sessionLabel: `${sLabel} · ${catName}`,
+          headerText, sessionLabel: `${sLabel} · ${phaseCat}`,
           todo, rank, videoLayout: ctrl.videoLayout,
           predict: await computePredict(ctrl, reg, session, rank).catch(() => null),
         };
@@ -674,7 +681,7 @@
         if (!alive()) return;
         root.innerHTML = renderScene('grid', {
           phase: ctrl.sessionType, qualify,
-          headerText, sessionLabel: `${sLabel} · ${catName}`,
+          headerText, sessionLabel: `${sLabel} · ${phaseCat}`,
           layout, slots, poleSide, results,
         });
       };
@@ -760,17 +767,17 @@
       const compute = async () => {
         const out = {};
         const rank = (need.has('manche') || need.has('interim')) ? await mancheRank().catch(() => []) : [];
-        if (need.has('manche')) out.manche = { title: sLabel || 'Classement manche', sub: catName, rows: normalizeRows('manche', rank) };
+        if (need.has('manche')) out.manche = { title: sLabel || 'Classement manche', sub: phaseCat, rows: normalizeRows('manche', rank) };
         if (need.has('interim')) {
           const ir = await getInterimLive(ctrl.meetingId, ctrl.category, reg, session, ctrl.sessionType === 'MQ' ? rank : undefined).catch(() => []);
-          out.interim = { title: 'Classement intermédiaire', sub: catName, rows: normalizeRows('interim', ir) };
+          out.interim = { title: 'Classement intermédiaire', sub: groupCat, rows: normalizeRows('interim', ir) };
         }
         if (need.has('meeting')) {
           const mr = await getMeetingStandings(ctrl.meetingId, ctrl.category, reg, session).catch(() => []);
-          out.meeting = { title: 'Classement du meeting', sub: catName, rows: normalizeRows('meeting', mr) };
+          out.meeting = { title: 'Classement du meeting', sub: groupCat, rows: normalizeRows('meeting', mr) };
         }
         if (need.has('champ')) {
-          out.champ = { title: 'Championnat', sub: `${catName} · ${reg.year}`, rows: normalizeRows('champ', await buildChamp().catch(() => [])) };
+          out.champ = { title: 'Championnat', sub: `${groupCat} · ${reg.year}`, rows: normalizeRows('champ', await buildChamp().catch(() => [])) };
         }
         if (cfg.bottom === 'predict') predict = await computePredict(ctrl, reg, session, rank).catch(() => null);
         return out;
@@ -831,8 +838,8 @@
     const renderNow = async (raceResults) => {
       const data = {
         headerText, category: catName, sessionLabel: sLabel,
-        raceSub: `${catName} · ${sLabel}`, interimSub: '',
-        champSub: `${catName} · ${reg.year}`, social: headerText,
+        raceSub: `${phaseCat} · ${sLabel}`, interimSub: group,
+        champSub: `${groupCat} · ${reg.year}`, social: headerText,
         layout, slots, poleSide, videoLayout: ctrl.videoLayout,
         nextText: ctrl.nextText, countdownEnd: ctrl.countdownEnd,   // scène « À suivre » : message + chrono
       };
@@ -881,7 +888,7 @@
       applyBg(ctrl);   // fond global : appliqué en direct (sans recharger la scène)
       applyVideo(ctrl);   // source/placement vidéo : appliqué en direct (sans recharger la scène)
       applyInfoBand(ctrl);   // bandeau info / sponsors : appliqué en direct, par-dessus la scène
-      const key = [ctrl.scene, ctrl.championshipId, ctrl.meetingId, ctrl.category,
+      const key = [ctrl.scene, ctrl.championshipId, ctrl.meetingId, ctrl.category, ctrl.group,
                    ctrl.sessionType, ctrl.sessionNum, JSON.stringify(ctrl.gridOverride),
                    ctrl.headerText, ctrl.nextText, ctrl.countdownEnd, ctrl.countdownStart, ctrl.graphMode, JSON.stringify(ctrl.studio),
                    JSON.stringify(ctrl.predict), ctrl.videoLayout, JSON.stringify(ctrl.fiche), ctrl.pronosticId, ctrl.spectatorBaseUrl].join('|');

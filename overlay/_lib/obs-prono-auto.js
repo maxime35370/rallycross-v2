@@ -31,7 +31,8 @@
 ═══════════════════════════════════════════════ */
 
 import { watchQuery, getDocById, setDocMerged } from './obs-firebase.js';
-import { getSessions, getParticipants } from './obs-data.js';
+import { getSessions, getParticipants, getGroupChoices } from './obs-data.js';
+import { getCategoryGroups, groupOf } from '../../js/groups.js';
 import { createPronostic, openPronostic, closePronostic } from './obs-pronostics.js';
 import { getProvider } from '../../js/providers/index.js';
 
@@ -67,7 +68,7 @@ async function cachedSessions(meetingId, category) {
   const key = meetingId + '|' + category;
   const hit = _sessionsCache.get(key);
   if (hit && (Date.now() - hit.at) < SESSIONS_CACHE_TTL_MS) return hit.sessions;
-  const sessions = await getSessions(meetingId, category);
+  const sessions = await getSessions(meetingId, category, null);   // tous championnats
   _sessionsCache.set(key, { at: Date.now(), sessions });
   return sessions;
 }
@@ -98,13 +99,15 @@ function stepOrderKey(s) {
   if (s.type === 'DF') return base + (s.num === 2 ? 0 : 1);   // ½ B avant ½ A
   return base + (s.num || 1);
 }
+// Même étape dans deux championnats : l'un puis l'autre, toujours dans le même ordre.
+const byStep = (a, b) => stepOrderKey(a) - stepOrderKey(b) || String(a.group || '').localeCompare(String(b.group || ''));
 
 /** Chaîne ordonnée des sessions d'une catégorie (docs `sessions` bruts). */
 export function deriveChain(sessions) {
   return sessions
     .filter(s => s.type in PHASE_ORDER)
     .slice()
-    .sort((a, b) => stepOrderKey(a) - stepOrderKey(b));
+    .sort(byStep);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -123,9 +126,15 @@ function phaseLabelLong(type, num) {
   return 'la course';
 }
 
-/** @returns {Array<{type,question,resultTarget}>} 1 ou 2 pronostics pour cette étape. */
-export function stepTargets(step, nbMQ, catName) {
+/**
+ * @param {string[]} [groups] championnats séparés de la catégorie (cf. js/groups.js)
+ * @returns {Array<{type,question,resultTarget,group?}>} les pronostics de cette étape ;
+ *   `group` : seuls les pilotes de ce championnat sont proposés.
+ */
+export function stepTargets(step, nbMQ, catName, groups = []) {
   const { type, num } = step;
+  const phaseName = step.group ? `${catName} · ${step.group}` : catName;
+  const ofGroup = step.group ? { group: step.group } : {};
   const targets = [];
   if (type === 'EC') {
     targets.push({
@@ -136,23 +145,27 @@ export function stepTargets(step, nbMQ, catName) {
   } else if (type === 'FIN') {
     targets.push({
       type: 'final_winner',
-      question: `Qui gagne la finale ${catName} ?`,
-      resultTarget: { kind: 'session', sessionType: 'FIN', sessionNum: 1 },
+      question: `Qui gagne la finale ${phaseName} ?`,
+      resultTarget: { kind: 'session', sessionType: 'FIN', sessionNum: 1, ...ofGroup },
     });
   } else if (type === 'MQ' || type === 'QF' || type === 'DF') {
     targets.push({
       type: type === 'MQ' ? 'manche_winner' : type === 'DF' ? 'df_winner' : 'serie_winner',
-      question: `Qui gagne ${phaseLabelLong(type, num)} ${catName} ?`,
-      resultTarget: { kind: 'session', sessionType: type, sessionNum: num },
+      question: `Qui gagne ${phaseLabelLong(type, num)} ${phaseName} ?`,
+      resultTarget: { kind: 'session', sessionType: type, sessionNum: num, ...ofGroup },
     });
     if (type === 'MQ' && num >= 2) {
       const isLast = num === nbMQ;
-      targets.push({
-        type: isLast ? 'interim_final' : 'interim_m2',
-        question: isLast
-          ? `Qui sera leader du classement intermédiaire ${catName} à l'issue des ${nbMQ} manches ?`
-          : `Qui sera leader du classement intermédiaire ${catName} après la manche ${num} ?`,
-        resultTarget: { kind: 'interim_after', sessionType: 'MQ', sessionNum: num },
+      (groups.length ? groups : ['']).forEach(group => {
+        const name = group ? `${catName} · ${group}` : catName;
+        targets.push({
+          type: isLast ? 'interim_final' : 'interim_m2',
+          question: isLast
+            ? `Qui sera leader du classement intermédiaire ${name} à l'issue des ${nbMQ} manches ?`
+            : `Qui sera leader du classement intermédiaire ${name} après la manche ${num} ?`,
+          resultTarget: { kind: 'interim_after', sessionType: 'MQ', sessionNum: num },
+          ...(group ? { group } : {}),
+        });
       });
     }
   }
@@ -283,9 +296,11 @@ function categoryMatches(a, b) {
 async function matchRemoteSession(provider, config, step, catName) {
   const sessions = await loadRemoteSessions(provider, config);
   const matches = sessions.filter(s =>
-    (!s.category || categoryMatches(s.category, catName)) &&
+    (!s.category || categoryMatches(s.category, catName) || (step.group && categoryMatches(s.category, step.group))) &&
     s.type === step.type &&
-    (s.num == null || step.num == null || s.num === step.num)
+    (s.num == null || step.num == null || s.num === step.num) &&
+    // demie / finale d'un championnat séparé : le fournisseur doit le nommer
+    (!step.group || categoryMatches(s.category, step.group))
   );
   return matches.length === 1 ? matches[0] : null;
 }
@@ -344,13 +359,17 @@ export async function runAutoTick({ meetingId, category, championshipId, catName
         .sort((a, b) => (Number(a.carNumber) || 0) - (Number(b.carNumber) || 0))
         .map(p => ({ driverId: p.driverId, num: String(p.carNumber ?? ''), name: (p.lastName || '').trim() }));
 
-      const targets = stepTargets(step, nbMQ, catName);
+      const champ = championshipId ? await getDocById('championships', championshipId) : null;
+      const groups = getCategoryGroups(champ, category);
+      const choices = groups.length ? await getGroupChoices(meetingId, category) : null;
+      const targets = stepTargets(step, nbMQ, catName, groups);
       const pronoIds = [];
       for (const t of targets) {
         const pid = await createPronostic({
           question: t.question, type: t.type,
           category, meetingId, championshipId,
-          options, resultTarget: t.resultTarget,
+          options: t.group ? options.filter(o => groupOf(o.driverId, choices.groupByDriver, groups) === t.group) : options,
+          resultTarget: t.resultTarget,
         });
         await openPronostic(pid);
         pronoIds.push(pid);
