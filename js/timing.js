@@ -17,6 +17,7 @@ import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoint
 import { getChampionshipConfig } from './settings.js';
 import { refreshSessionCache } from './sessionCache.js';
 import { mirrorResult, mirrorClearResult } from './rtdb.js';
+import { getCategoryGroups, scopeSessions, loadGroupChoices, groupOf } from './groups.js';
 import { compareSessionResult, positionsFromResults, orderPilots } from './timingOrder.js';
 
 // ─────────────────────────────────────────────────────────
@@ -48,6 +49,9 @@ let _autoFocused = null;
 // Classement intermédiaire après les manches, pour QF/DF/Finale :
 // driverId -> { pos, points }.
 let _phaseInterim = {};
+// Championnats partageant les manches : choix des engagés (cf. groups.js).
+let _groupChoices = { groupByDriver: {}, driverIds: [] };
+
 // Finale : places sur la grille et en demi-finale (cf. finalGridOrder).
 let _finalGrid = null;
 
@@ -167,6 +171,7 @@ async function loadSessions() {
     if (selectedSessionId && allSessions.length > 0) {
       await loadOtherMqResults();
       await loadEcResults();
+      await loadGroups();
       await loadPhaseInterim();
       renderTimingTable();
     }
@@ -683,19 +688,27 @@ function computeLivePointsMap(currentResults = results) {
       return compareInterimTiebreaker(a, b, _activeRegulation, allMqNumsDesc);
     });
 
-  let lastDriver = null;
-  let lastPos = 0;
-  ranked.forEach((d, i) => {
-    if (d.totalPoints === 0) return; // pas encore classe
-    let sameAsPrev = lastDriver != null && d.totalPoints === lastDriver.totalPoints;
-    if (sameAsPrev && tiebreakerMode
-        && compareInterimTiebreaker(d, lastDriver, _activeRegulation, allMqNumsDesc) !== 0) {
-      sameAsPrev = false;
-    }
-    const pos = sameAsPrev ? lastPos : i + 1;
-    out[d.driverId].interimPos = pos;
-    lastDriver = d;
-    lastPos = pos;
+  // Avec plusieurs championnats, la place se compte dans le sien.
+  const groups = categoryGroups();
+  const lists = groups.length
+    ? groups.map(g => ranked.filter(d => groupOf(d.driverId, _groupChoices.groupByDriver, groups) === g))
+    : [ranked];
+
+  lists.forEach(list => {
+    let lastDriver = null;
+    let lastPos = 0;
+    list.forEach((d, i) => {
+      if (d.totalPoints === 0) return; // pas encore classé
+      let sameAsPrev = lastDriver != null && d.totalPoints === lastDriver.totalPoints;
+      if (sameAsPrev && tiebreakerMode
+          && compareInterimTiebreaker(d, lastDriver, _activeRegulation, allMqNumsDesc) !== 0) {
+        sameAsPrev = false;
+      }
+      const pos = sameAsPrev ? lastPos : i + 1;
+      out[d.driverId].interimPos = pos;
+      lastDriver = d;
+      lastPos = pos;
+    });
   });
 
   return out;
@@ -904,6 +917,26 @@ function renderSessionSelect() {
 }
 
 // ─────────────────────────────────────────────────────────
+// CHAMPIONNATS SÉPARÉS APRÈS LES MANCHES
+// ─────────────────────────────────────────────────────────
+
+function categoryGroups() {
+  return getCategoryGroups(getActiveChampionship(), selectedCategory);
+}
+
+async function loadGroups() {
+  _groupChoices = categoryGroups().length
+    ? await loadGroupChoices(db, selectedMeetingId, selectedCategory)
+    : { groupByDriver: {}, driverIds: [] };
+}
+
+/** Sessions à utiliser pour les classements et grilles de `session`. */
+function scopedSessions(session) {
+  return scopeSessions(allSessions, categoryGroups(), session?.group,
+    _groupChoices.groupByDriver, _groupChoices.driverIds);
+}
+
+// ─────────────────────────────────────────────────────────
 // ORDRE DE LA LISTE « À CHRONOMÉTRER »
 // ─────────────────────────────────────────────────────────
 
@@ -914,13 +947,13 @@ async function loadPhaseInterim() {
   if (!db || !['QF', 'DF', 'FIN'].includes(session?.type)) return;
   try {
     const { calcInterimStandings } = await import('./calc.js');
-    const interim = await calcInterimStandings(db, allSessions, _activeRegulation);
+    const interim = await calcInterimStandings(db, scopedSessions(session), _activeRegulation);
     interim.forEach(r => {
       // totalPoints = cumul manches + bonus essais chrono. Ne pas confondre
       // avec interimPoints, le bonus de championnat lié à la place.
       _phaseInterim[r.driverId] = { pos: r.position, points: r.totalPoints };
     });
-    _finalGrid = session.type === 'FIN' ? await loadFinalGrid(_phaseInterim) : null;
+    _finalGrid = session.type === 'FIN' ? await loadFinalGrid(session, _phaseInterim) : null;
   } catch (err) {
     console.warn('[timing] loadPhaseInterim failed', err);
   }
@@ -931,7 +964,7 @@ async function loadPhaseInterim() {
  * @param {object} interim — { driverId → { pos } }
  * @returns {{ positions: object, dfPos: object }}
  */
-async function loadFinalGrid(interim) {
+async function loadFinalGrid(session, interim) {
   const { collection, query, where, getDocs } = await import(
     'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
   );
@@ -939,7 +972,7 @@ async function loadFinalGrid(interim) {
     query(collection(db, name), where('sessionId', '==', sessionId))
   )).docs.map(d => d.data());
 
-  const demis = await Promise.all(allSessions
+  const demis = await Promise.all(scopedSessions(session)
     .filter(s => s.type === 'DF')
     .sort((a, b) => a.num - b.num)
     .map(async df => {
@@ -1010,7 +1043,12 @@ function referencePositions(mode, session, interim) {
     return positionsFromResults(_otherMqResults[prev?.id]);
   }
   if (mode === 'interim') {
-    return Object.fromEntries(Object.entries(interim).map(([driverId, v]) => [driverId, v.pos]));
+    // Plusieurs championnats : l'un après l'autre, chacun dans son ordre.
+    const groups = session.type === 'MQ' ? categoryGroups() : [];
+    return Object.fromEntries(Object.entries(interim).map(([driverId, v]) => {
+      const g = groups.length ? groups.indexOf(groupOf(driverId, _groupChoices.groupByDriver, groups)) : 0;
+      return [driverId, g * 1000 + v.pos];
+    }));
   }
   return {};
 }
@@ -1307,7 +1345,9 @@ function pilotRowUntimed(p, session, interim, dfPos) {
   // Affiché avec le tri « Intermédiaire » et sur la grille de la finale, où
   // la place mise en avant est celle de la demi-finale.
   const ordinal = n => `${n}<sup>${n === 1 ? 'er' : 'e'}</sup>`;
-  const chip = dfPos ? `${ordinal(dfPos)}&nbsp;DF` : interim ? ordinal(interim.pos) : '';
+  const groups = session.type === 'MQ' ? categoryGroups() : [];
+  const groupName = groups.length ? `&nbsp;${escHtml(groupOf(p.driverId, _groupChoices.groupByDriver, groups))}` : '';
+  const chip = dfPos ? `${ordinal(dfPos)}&nbsp;DF` : interim ? ordinal(interim.pos) + groupName : '';
   const interimBadge = chip ? `
     <span class="tim-points" title="${dfPos ? 'Place en demi-finale et points acquis aux manches' : 'Classement intermédiaire et points acquis avant cette session'}">
       <span class="tim-points-interim">${chip}</span>
@@ -1382,7 +1422,7 @@ function pilotRowTimed(p, index, session, livePoints) {
       pointsBadges = `<span class="tim-points" title="${tip}">
          <span class="tim-points-current">+${lp.currentPoints}</span>
          <span class="tim-points-total">(${lp.totalPoints})</span>
-         ${lp.interimPos ? `<span class="tim-points-interim">${lp.interimPos}<sup>e</sup></span>` : ''}
+         ${lp.interimPos ? `<span class="tim-points-interim">${lp.interimPos}<sup>e</sup>${categoryGroups().length ? '&nbsp;' + escHtml(groupOf(p.driverId, _groupChoices.groupByDriver, categoryGroups())) : ''}</span>` : ''}
        </span>`;
     } else if (session.type === 'EC') {
       pointsBadges = `<span class="tim-points" title="Bonus top 5 des essais chronometres">
@@ -1647,10 +1687,12 @@ function bindEvents() {
     _otherMqResults = {};
     _ecResults = {};
     _phaseInterim = {};
+    _groupChoices = { groupByDriver: {}, driverIds: [] };
     await loadParticipants();
     await loadResults();
     await loadOtherMqResults();
     await loadEcResults();
+    await loadGroups();
     await loadPhaseInterim();
     // Re-rendu une fois les manches precedentes + EC charges : sinon, en
     // mode consultation (la MQ a deja tous ses resultats), le seul rendu
@@ -1974,6 +2016,9 @@ async function showStartingGrid(session) {
     'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
   );
   const { calcInterimStandings } = await import('./calc.js');
+  await loadGroups();
+  // Sessions du championnat de cette phase (toutes sans championnats séparés).
+  const sessions = scopedSessions(session);
 
   let gridHtml = '';
   const label = session.type === 'MQ' ? `Manche qualificative ${session.num}`
@@ -2025,8 +2070,8 @@ async function showStartingGrid(session) {
       if (qfEnabled) {
         // Mode QF→DF : trier par position QF (qualifies d'abord, remplacants en dernier)
         const qualPerQF = champ0?.sessionConfig?.QF?.qualifiedPerQF || 3;
-        const dfSessions0 = allSessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
-        const qfSessions0 = allSessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num);
+        const dfSessions0 = sessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
+        const qfSessions0 = sessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num);
         const dfIdx0 = dfSessions0.findIndex(d => d.id === session.id);
 
         // QFs qui alimentent cette DF
@@ -2063,7 +2108,7 @@ async function showStartingGrid(session) {
         orderedPilots.sort((a, b) => (qfOrder[a.driverId] ?? 9999) - (qfOrder[b.driverId] ?? 9999));
       } else {
         // Mode direct MQ→DF : trier par classement intermediaire
-        const interim = await calcInterimStandings(db, allSessions, _activeRegulation);
+        const interim = await calcInterimStandings(db, sessions, _activeRegulation);
         const intMap = {};
         interim.forEach(r => { intMap[r.driverId] = r.position ?? 99; });
         orderedPilots.sort((a, b) => (intMap[a.driverId] ?? 99) - (intMap[b.driverId] ?? 99));
@@ -2071,10 +2116,10 @@ async function showStartingGrid(session) {
     }
 
     if (session.type === 'FIN') {
-      const interim = await calcInterimStandings(db, allSessions, _activeRegulation);
+      const interim = await calcInterimStandings(db, sessions, _activeRegulation);
       const byDriver = {};
       interim.forEach(r => { byDriver[r.driverId] = { pos: r.position }; });
-      const { positions } = await loadFinalGrid(byDriver);
+      const { positions } = await loadFinalGrid(session, byDriver);
       orderedPilots.sort((a, b) => positions[a.driverId] - positions[b.driverId]);
     }
 
@@ -2184,6 +2229,7 @@ export function initTiming() {
         await loadResults();
         await loadOtherMqResults();
         await loadEcResults();
+        await loadGroups();
         await loadPhaseInterim();
         renderTimingTable();
       }

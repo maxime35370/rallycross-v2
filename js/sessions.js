@@ -5,12 +5,14 @@
    Finale : top 4 de chaque DF + remplaçant si forfait
 ═══════════════════════════════════════════════ */
 
+import { requireAuth } from './auth.js';
 import { db } from './firebase.js';
 import { toast } from './app.js';
 import { escHtml, sessionParticipantId } from './utils.js';
 import { seasonYears } from './seasons.js';
 import { getChampionshipConfig } from './settings.js';
 import { calcInterimStandings, finalGridOrder } from './calc.js';
+import { getCategoryGroups, scopeSessions, planGroupPhases, groupSelectHtml } from './groups.js';
 import { distributeIntoQF, getReserves } from './competition.js';
 import { getActiveChampionship, getActiveChampionshipId } from './context.js';
 import { invalidateSessionCache, refreshSessionCache } from './sessionCache.js';
@@ -20,7 +22,9 @@ import { invalidateSessionCache, refreshSessionCache } from './sessionCache.js';
 // ─────────────────────────────────────────────────────────
 
 let allMeetings         = [];
-let allSessions         = [];
+let allSessions         = [];   // sessions vues par le championnat choisi
+let rawSessions         = [];   // toutes les sessions du meeting + catégorie
+let selectedGroup       = '';   // championnat affiché (cf. groups.js)
 let engagedDrivers      = [];
 let sessionParticipants = {};
 let unsubMeetings       = null;
@@ -85,11 +89,57 @@ async function loadSessions() {
     where('category',  '==', selectedCategory),
     orderBy('order',   'asc')
   );
-  unsubSessions = onSnapshot(q, snap => {
-    allSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    renderSessionList();
-    loadAllParticipants();
+  unsubSessions = onSnapshot(q, async snap => {
+    rawSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    await loadEngaged();
+    applySelectedGroup();
   });
+}
+
+function categoryGroups() {
+  return getCategoryGroups(getActiveChampionship(), selectedCategory);
+}
+
+/** Restreint `allSessions` au championnat choisi, puis re-rend la liste. */
+function applySelectedGroup() {
+  const groups = categoryGroups();
+  if (!groups.includes(selectedGroup)) selectedGroup = groups[0] || '';
+  const groupByDriver = {};
+  engagedDrivers.forEach(d => { if (d.group) groupByDriver[d.driverId] = d.group; });
+  allSessions = scopeSessions(rawSessions, groups, selectedGroup, groupByDriver,
+    engagedDrivers.map(d => d.driverId));
+
+  const slot = document.getElementById('ses-group-slot');
+  if (slot) {
+    slot.innerHTML = groupSelectHtml('ses-group', groups, selectedGroup);
+    slot.querySelector('select')?.addEventListener('change', e => {
+      selectedGroup = e.target.value;
+      selectedSessionId = '';
+      _qfForfaits = new Set(); _dfForfaits = new Set(); _finForfaits = new Set();
+      const detail = document.getElementById('ses-detail-panel');
+      if (detail) detail.innerHTML = `<div class="ses-placeholder text-muted" style="padding:var(--sp-xl);text-align:center">Sélectionnez une session</div>`;
+      applySelectedGroup();
+    });
+  }
+  renderSessionList();
+  loadAllParticipants();
+}
+
+/** Crée les quarts, demi-finales et finale de chaque championnat. */
+async function createGroupPhases() {
+  if (!requireAuth()) return;
+  const groups = categoryGroups();
+  const { toUpdate, toCreate } = planGroupPhases(rawSessions, groups);
+  if (!window.confirm(`Créer des phases finales séparées pour ${groups.join(' et ')} ?\n\n`
+    + `Les phases existantes (pilotes et temps compris) reviennent à ${groups[0]}.`)) return;
+  const { collection, doc, writeBatch } = await import(
+    'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
+  );
+  const batch = writeBatch(db);
+  toUpdate.forEach(({ id, group, label }) => batch.update(doc(db, 'sessions', id), { group, label }));
+  toCreate.forEach(data => batch.set(doc(collection(db, 'sessions')), { ...data, createdAt: new Date() }));
+  await batch.commit();
+  toast('Phases finales créées ✓', 'success');
 }
 
 async function loadEngaged() {
@@ -788,6 +838,7 @@ function renderView() {
         <option value="">— Catégorie —</option>
         ${getChampCategories().map(c => `<option value="${c}" ${c===selectedCategory?'selected':''}>${escHtml(c)}</option>`).join('')}
       </select>
+      <span id="ses-group-slot"></span>
     </div>
     <div class="ses-layout" id="ses-layout">
       <div class="ses-list-panel" id="ses-list-panel">
@@ -830,6 +881,10 @@ function renderSessionList() {
     return;
   }
 
+  const needsGroupPhases = (() => {
+    const plan = planGroupPhases(rawSessions, categoryGroups());
+    return plan.toUpdate.length + plan.toCreate.length > 0;
+  })();
   const hasDf  = allSessions.some(s => s.type === 'DF');
   const hasFin = allSessions.some(s => s.type === 'FIN');
 
@@ -842,6 +897,7 @@ function renderSessionList() {
         ${hasFin ? `<button class="btn btn-secondary btn-sm" id="ses-auto-fin-btn">⚡ Auto Finale</button>` : ''}
       </div>
     </div>
+    ${needsGroupPhases ? `<button class="btn btn-primary btn-sm" id="ses-group-phases-btn" style="margin-bottom:var(--sp-sm)">➕ Créer les phases finales par championnat</button>` : ''}
     <div class="ses-cards">${allSessions.map(s => sessionCard(s)).join('')}</div>
   `;
 
@@ -854,6 +910,7 @@ function renderSessionList() {
     });
   });
 
+  document.getElementById('ses-group-phases-btn')?.addEventListener('click', createGroupPhases);
   document.getElementById('ses-auto-qf-btn')?.addEventListener('click', e => { e.stopPropagation(); autoAssignQF(); });
   document.getElementById('ses-auto-df-btn')?.addEventListener('click', e => { e.stopPropagation(); autoAssignDemis(); });
   document.getElementById('ses-auto-fin-btn')?.addEventListener('click', e => { e.stopPropagation(); autoAssignFinale(); });

@@ -5,7 +5,7 @@
    Compatible GitHub Pages (sous-dossier) et racine.
 ═══════════════════════════════════════════════ */
 
-const CACHE_NAME = 'rx-chrono-v51';
+const CACHE_NAME = 'rx-chrono-v52';
 
 // Assets relatifs au scope du SW (pas de / en prefixe)
 const ASSET_PATHS = [
@@ -44,6 +44,7 @@ const ASSET_PATHS = [
   'js/sessions.js',
   'js/timing.js',
   'js/timingOrder.js',
+  'js/groups.js',
   'js/seasons.js',
   'js/standings.js',
   'js/championship.js',

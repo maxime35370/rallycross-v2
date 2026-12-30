@@ -641,6 +641,12 @@ export function buildInterimFromData(sessions, resultsBySession = {}, participan
   const mqSessions = sessions.filter(s => s.type === 'MQ').sort((a, b) => a.num - b.num);
   if (mqSessions.length === 0) return [];
 
+  // Championnats partageant les manches (cf. groups.js) : les points de
+  // manche viennent du classement mêlé, seuls les pilotes du groupe sont
+  // ensuite classés à l'intermédiaire.
+  const members = mqSessions[0].groupMembers ? new Set(mqSessions[0].groupMembers) : null;
+  const inGroup = rows => members ? rows.filter(r => members.has(r.driverId)) : rows;
+
   // Points bonus EC
   const ecSession = sessions.find(s => s.type === 'EC');
   const ecStandings = ecSession
@@ -651,7 +657,7 @@ export function buildInterimFromData(sessions, resultsBySession = {}, participan
 
   const raceStandings = mqSessions.map(mq => ({
     num: mq.num,
-    rows: buildMqStandings(participantsBySession[mq.id] || [], resultsBySession[mq.id] || [], regulation),
+    rows: inGroup(buildMqStandings(participantsBySession[mq.id] || [], resultsBySession[mq.id] || [], regulation)),
   }));
 
   return buildInterimStandings(raceStandings, ecBonus, regulation, options);
