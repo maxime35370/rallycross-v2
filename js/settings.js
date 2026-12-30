@@ -3,6 +3,7 @@
    Réglages : catégories, sessions, barème de points
 ═══════════════════════════════════════════════ */
 
+import { parseGroups } from './groups.js';
 import { db } from './firebase.js';
 import { toast } from './app.js';
 import { logAudit } from './audit.js';
@@ -568,6 +569,14 @@ function renderCatRow(cat, i) {
             value="${cat.maxPerSeries || 5}">
         </div>
         <button class="btn btn-danger btn-icon cat-remove" data-idx="${i}" title="Supprimer la catégorie">🗑️</button>
+      </div>
+
+      <div style="padding-top:var(--sp-sm);padding-left:var(--sp-sm)">
+        <label style="font-size:0.78rem;color:var(--clr-text-3);display:block;margin-bottom:4px">
+          Championnats séparés après les manches (facultatif, ex. « WRX, Euro RX »)
+        </label>
+        <input class="form-input cat-groups" placeholder="Laisser vide : un seul championnat"
+          style="width:100%" value="${escHtml((cat.groups || []).join(', '))}">
       </div>
 
       <div class="cat-ranges" style="padding-top:var(--sp-sm);padding-left:var(--sp-sm)">
@@ -1318,6 +1327,7 @@ function syncCurrentTabToData() {
         _editData.categories[i].name        = (row.querySelector('[data-field="name"]')?.value || '').trim();
         _editData.categories[i].freeNumbers = row.querySelector('.cat-free-numbers')?.checked ?? false;
         _editData.categories[i].maxPerSeries = parseInt(row.querySelector('.cat-max-per-series')?.value) || 5;
+        _editData.categories[i].groups      = parseGroups(row.querySelector('.cat-groups')?.value);
         row.querySelectorAll('.range-row').forEach((rr, ri) => {
           if (!_editData.categories[i].carNumberRanges?.[ri]) return;
           _editData.categories[i].carNumberRanges[ri].min = parseInt(rr.querySelector('.range-min')?.value) || 1;

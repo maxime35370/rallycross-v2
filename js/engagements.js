@@ -9,6 +9,7 @@ import { escHtml, CATEGORIES } from './utils.js';
 import { seasonYears } from './seasons.js';
 import { logAudit } from './audit.js';
 import { requireAuth } from './auth.js';
+import { getCategoryGroups, groupOf } from './groups.js';
 import { getActiveChampionshipId, getActiveChampionship } from './context.js';
 
 function getChampCategories() {
@@ -24,6 +25,7 @@ function getChampCategories() {
 let allMeetings    = [];   // meetings de l'année
 let allDrivers     = [];   // pilotes de l'année + catégorie sélectionnée
 let engagedIds     = new Set(); // IDs des pilotes engagés au meeting sélectionné
+let engagedGroups  = {};        // driverId → championnat choisi (cf. groups.js)
 let unsubMeetings  = null;
 let unsubDrivers   = null;
 let unsubEngaged   = null;
@@ -100,6 +102,11 @@ async function loadEngaged() {
   );
   unsubEngaged = onSnapshot(q, snap => {
     engagedIds = new Set(snap.docs.map(d => d.data().driverId));
+    engagedGroups = {};
+    snap.docs.forEach(d => {
+      const e = d.data();
+      if (e.group) engagedGroups[e.driverId] = e.group;
+    });
     renderDriversList();
   });
 }
@@ -185,6 +192,19 @@ async function toggleEngagement(driver) {
     logAudit('create', 'engagement', driver.id, { label: `${driver.firstName} ${driver.lastName} engage` });
     toast(`${driver.firstName} ${driver.lastName} engagé ✓`, 'success');
   }
+}
+
+async function setDriverGroup(driver, group) {
+  if (!db || !selectedMeetingId) return;
+  if (!requireAuth()) return;
+  const { collection, query, where, getDocs, updateDoc } = await import(
+    'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
+  );
+  const snap = await getDocs(query(collection(db, 'engagements'),
+    where('meetingId', '==', selectedMeetingId),
+    where('driverId',  '==', driver.id)));
+  await Promise.all(snap.docs.map(d => updateDoc(d.ref, { group })));
+  logAudit('update', 'engagement', driver.id, { label: `${driver.firstName} ${driver.lastName} : ${group}` });
 }
 
 async function clearAllEngagements() {
@@ -465,6 +485,13 @@ function renderDriversList() {
     });
   });
 
+  list.querySelectorAll('.eng-group-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const driver = allDrivers.find(d => d.id === btn.dataset.id);
+      if (driver) setDriverGroup(driver, btn.dataset.group);
+    });
+  });
+
   // Lien vers pilotes
   list.querySelector('[data-view="drivers"]')?.addEventListener('click', e => {
     e.preventDefault();
@@ -473,12 +500,20 @@ function renderDriversList() {
 }
 
 function driverCard(driver, isEngaged) {
+  const groups = isEngaged ? getCategoryGroups(getActiveChampionship(), selectedCategory) : [];
+  const current = groupOf(driver.id, engagedGroups, groups);
+  const groupButtons = groups.length ? `
+      <div role="group" aria-label="Championnat" style="display:flex;gap:4px">
+        ${groups.map(g => `<button type="button" class="btn btn-sm eng-group-btn ${g === current ? 'btn-primary' : 'btn-secondary'}"
+          data-id="${driver.id}" data-group="${escHtml(g)}" aria-pressed="${g === current}">${escHtml(g)}</button>`).join('')}
+      </div>` : '';
   return `
     <div class="eng-driver-card ${isEngaged ? 'eng-driver-card--on' : ''}">
       <div class="eng-driver-num">${escHtml(driver.carNumber)}</div>
       <div class="eng-driver-name">
         ${escHtml(driver.firstName)} <strong>${escHtml(driver.lastName)}</strong>
       </div>
+      ${groupButtons}
       <button class="btn eng-toggle-btn ${isEngaged ? 'btn-danger btn-sm' : 'btn-primary btn-sm'}"
         data-id="${driver.id}">
         ${isEngaged ? '✕ Retirer' : '＋ Engager'}

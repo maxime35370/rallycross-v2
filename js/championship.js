@@ -5,6 +5,7 @@
    Plus besoin de sauvegarder meetingStandings
 ═══════════════════════════════════════════════ */
 
+import { getCategoryGroups, scopeSessions, loadGroupChoices, groupOf, groupSelectHtml } from './groups.js';
 import { db } from './firebase.js';
 import { toast } from './app.js';
 import { escHtml, dedupeParticipants } from './utils.js';
@@ -37,6 +38,7 @@ let unsubMeetings = null;
 
 let selectedYear     = new Date().getFullYear();
 let selectedCategory = '';
+let selectedGroup    = '';   // championnat affiché (cf. groups.js)
 
 const CATEGORIES = ['Supercar', 'Super1600', 'Division 5', 'Féminines', 'D3', 'D4'];
 
@@ -165,11 +167,19 @@ async function calcPhasePoints(session, participantsPromise) {
 
 async function getMeetingPoints(meetingId) {
   // 1. Sessions du meeting pour cette catégorie
-  const sessions = await fsQuery('sessions', [
+  let sessions = await fsQuery('sessions', [
     ['meetingId', '==', meetingId],
     ['category',  '==', selectedCategory],
   ]);
   if (!sessions.length) return [];
+
+  const groups = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  let groupByDriver = {};
+  if (groups.length) {
+    const choices = await loadGroupChoices(db, meetingId, selectedCategory);
+    groupByDriver = choices.groupByDriver;
+    sessions = scopeSessions(sessions, groups, selectedGroup, groupByDriver, choices.driverIds);
+  }
 
   // 2. Classement intermédiaire (via calc.js — calcul direct)
   const interimRows = await calcInterimStandings(db, sessions, _activeRegulation);
@@ -240,7 +250,9 @@ async function getMeetingPoints(meetingId) {
   return Object.values(driverMap).map(d => ({
     ...d,
     total: d.interim + d.qf + d.df + d.fin,
-  })).filter(d => d.interim > 0 || d.qf > 0 || d.df > 0 || d.fin > 0); // exclure pilotes sans aucun point
+  })).filter(d => d.interim > 0 || d.qf > 0 || d.df > 0 || d.fin > 0) // exclure pilotes sans aucun point
+    // Meeting sans phases séparées : ne garder que les pilotes du championnat.
+    .filter(d => !groups.length || groupOf(d.driverId, groupByDriver, groups) === selectedGroup);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -344,6 +356,7 @@ function renderView() {
         <option value="">— Catégorie —</option>
         ${getChampCategories().map(c => `<option value="${c}" ${c===selectedCategory?'selected':''}>${escHtml(c)}</option>`).join('')}
       </select>
+      <span id="chp-group-slot"></span>
     </div>
 
     <div id="chp-content">
@@ -358,9 +371,22 @@ function renderView() {
   if (selectedCategory) renderChampionship();
 }
 
+function renderGroupSelect() {
+  const groups = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  if (!groups.includes(selectedGroup)) selectedGroup = groups[0] || '';
+  const slot = document.getElementById('chp-group-slot');
+  if (!slot) return;
+  slot.innerHTML = groupSelectHtml('chp-group', groups, selectedGroup);
+  slot.querySelector('select')?.addEventListener('change', e => {
+    selectedGroup = e.target.value;
+    renderChampionship();
+  });
+}
+
 async function renderChampionship() {
   const content = document.getElementById('chp-content');
   if (!content) return;
+  renderGroupSelect();
 
   if (!selectedCategory) {
     content.innerHTML = `<div class="tim-placeholder"><div class="placeholder-icon">🥇</div><div class="placeholder-title">Sélectionnez une catégorie</div></div>`;

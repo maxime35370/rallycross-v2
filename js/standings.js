@@ -4,6 +4,7 @@
    Conforme règlement FFSA 2026
 ═══════════════════════════════════════════════ */
 
+import { getCategoryGroups, scopeSessions, loadGroupChoices, groupSelectHtml } from './groups.js';
 import { db } from './firebase.js';
 import { categoryBadge, sessionBadge, statusBadge } from './app.js';
 import { msToDisplay, escHtml, dedupeParticipants } from './utils.js';
@@ -47,6 +48,7 @@ let selectedYear      = new Date().getFullYear();
 let selectedMeetingId = '';
 let selectedCategory  = '';
 let activeTab         = 'interim';
+let selectedGroup     = '';   // championnat affiché (cf. groups.js)
 
 const CATEGORIES = ['Supercar', 'Super1600', 'Division 5', 'Féminines', 'D3', 'D4'];
 
@@ -190,6 +192,7 @@ function renderView() {
         <option value="">— Catégorie —</option>
         ${getChampCategories().map(c => `<option value="${c}" ${c===selectedCategory?'selected':''}>${escHtml(c)}</option>`).join('')}
       </select>
+      <span id="std-group-slot"></span>
     </div>
 
     <div class="std-tabs" id="std-tabs" style="display:none">
@@ -1222,6 +1225,22 @@ async function loadSessions() {
     orderBy('order', 'asc')
   ));
   allSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+  const groups = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  if (!groups.includes(selectedGroup)) selectedGroup = groups[0] || '';
+  if (groups.length) {
+    const { groupByDriver, driverIds } = await loadGroupChoices(db, selectedMeetingId, selectedCategory);
+    allSessions = scopeSessions(allSessions, groups, selectedGroup, groupByDriver, driverIds);
+  }
+  const slot = document.getElementById('std-group-slot');
+  if (slot) {
+    slot.innerHTML = groupSelectHtml('std-group', groups, selectedGroup);
+    slot.querySelector('select')?.addEventListener('change', async e => {
+      selectedGroup = e.target.value;
+      await loadSessions();
+      renderTab();
+    });
+  }
 }
 
 // ─────────────────────────────────────────────────────────
