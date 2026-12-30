@@ -4,7 +4,7 @@
    Conforme règlement FFSA 2026
 ═══════════════════════════════════════════════ */
 
-import { getMeetingGroups, scopeSessions, loadGroupChoices, groupSelectHtml } from './groups.js';
+import { getCategoryGroups, getMeetingGroups, scopeSessions, loadGroupChoices, groupSelectHtml } from './groups.js';
 import { db } from './firebase.js';
 import { categoryBadge, sessionBadge, statusBadge } from './app.js';
 import { msToDisplay, escHtml, dedupeParticipants } from './utils.js';
@@ -40,7 +40,8 @@ async function loadActiveRegulation() {
 // ─────────────────────────────────────────────────────────
 
 let allMeetings   = [];
-let allSessions   = [];
+let allSessions   = [];   // vues par le championnat choisi
+let rawSessions   = [];   // toutes (phases finales affichées par championnat)
 let unsubMeetings = null;
 let unsubSessions = null;
 
@@ -774,7 +775,7 @@ async function renderInterimTab(content) {
 // ─────────────────────────────────────────────────────────
 
 async function renderQfTab(content) {
-  const qfSessions = allSessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num);
+  const qfSessions = phaseSessions('QF');
   if (qfSessions.length === 0) {
     content.innerHTML = '<div class="std-empty">Pas de quarts de finale pour ce meeting</div>';
     return;
@@ -834,8 +835,20 @@ function renderQfTable(title, standings, qualPerQF) {
     </div>`;
 }
 
+/**
+ * Phases d'un type, championnat après championnat (ordre du réglage) : chacun
+ * les siennes, nommées, quel que soit le championnat choisi en haut.
+ */
+function phaseSessions(type) {
+  const order = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  return rawSessions.filter(s => s.type === type).sort((a, b) =>
+    order.indexOf(a.group) - order.indexOf(b.group) || (a.num ?? 0) - (b.num ?? 0));
+}
+
+const phaseTitle = (base, session) => session.group ? `${base} — ${session.group}` : base;
+
 async function renderDfTab(content) {
-  const dfSessions = allSessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
+  const dfSessions = phaseSessions('DF');
   if (dfSessions.length === 0) {
     content.innerHTML = `<div class="tim-placeholder"><div class="placeholder-title">Aucune demi-finale</div></div>`;
     return;
@@ -843,25 +856,28 @@ async function renderDfTab(content) {
   let html = '';
   for (const df of dfSessions) {
     const standings = await calcPhaseStandings(df);
-    html += renderPhaseTable(`Demi-finale ${df.num}`, standings);
+    html += renderPhaseTable(phaseTitle(`Demi-finale ${df.num}`, df), standings);
   }
   content.innerHTML = html;
 }
 
 async function renderFinTab(content) {
-  const finSession = allSessions.find(s => s.type === 'FIN');
-  if (!finSession) {
+  const finSessions = phaseSessions('FIN');
+  if (!finSessions.length) {
     content.innerHTML = `<div class="tim-placeholder"><div class="placeholder-title">Aucune finale</div></div>`;
     return;
   }
-  const standings = await calcPhaseStandings(finSession);
-  content.innerHTML = renderPhaseTable('Finale', standings);
+  let html = '';
+  for (const fin of finSessions) {
+    html += renderPhaseTable(phaseTitle('Finale', fin), await calcPhaseStandings(fin));
+  }
+  content.innerHTML = html;
 }
 
 function renderPhaseTable(title, standings) {
   return `
     <div class="std-section">
-      <div class="std-section-title">${title}</div>
+      <div class="std-section-title">${escHtml(title)}</div>
       <div class="table-wrap">
         <table>
           <thead><tr>
@@ -1224,7 +1240,8 @@ async function loadSessions() {
     where('category',  '==', selectedCategory),
     orderBy('order', 'asc')
   ));
-  allSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  rawSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  allSessions = rawSessions;
 
   const groups = getMeetingGroups(getActiveChampionship(), allMeetings.find(m => m.id === selectedMeetingId), selectedCategory);
   if (!groups.includes(selectedGroup)) selectedGroup = groups[0] || '';
