@@ -88,6 +88,7 @@ const CHANGELOG = [
     items: [
       'Championnats partageant les mêmes manches (ex. WRX et Euro RX) : intermédiaire, phases finales et championnat séparés.',
       'Overlay : la régie choisit le championnat affiché (classements, grilles, phases finales).',
+      'Meetings : choix « catégorie unique » ou « avec Euro RX, séparé après les manches ».',
       'Chronométrage : choix de l\'ordre des pilotes à saisir (alphabétique, numéro, manche précédente, classement intermédiaire), avec inversion.',
       'Chronométrage : avec le tri intermédiaire, la place et les points acquis s\'affichent à côté de chaque pilote à saisir.',
       'Chronométrage : après un temps, le curseur passe au pilote suivant (Tab, Entrée ou 3 chiffres de millisecondes).',

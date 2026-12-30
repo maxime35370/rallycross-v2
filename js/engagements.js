@@ -9,7 +9,7 @@ import { escHtml, CATEGORIES } from './utils.js';
 import { seasonYears } from './seasons.js';
 import { logAudit } from './audit.js';
 import { requireAuth } from './auth.js';
-import { getCategoryGroups, groupOf } from './groups.js';
+import { getMeetingGroups, groupOf } from './groups.js';
 import { getActiveChampionshipId, getActiveChampionship } from './context.js';
 
 function getChampCategories() {
@@ -500,7 +500,7 @@ function renderDriversList() {
 }
 
 function driverCard(driver, isEngaged) {
-  const groups = isEngaged ? getCategoryGroups(getActiveChampionship(), selectedCategory) : [];
+  const groups = isEngaged ? getMeetingGroups(getActiveChampionship(), allMeetings.find(m => m.id === selectedMeetingId), selectedCategory) : [];
   const current = groupOf(driver.id, engagedGroups, groups);
   const groupButtons = groups.length ? `
       <div role="group" aria-label="Championnat" style="display:flex;gap:4px">

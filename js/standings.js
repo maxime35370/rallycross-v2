@@ -4,7 +4,7 @@
    Conforme règlement FFSA 2026
 ═══════════════════════════════════════════════ */
 
-import { getCategoryGroups, scopeSessions, loadGroupChoices, groupSelectHtml } from './groups.js';
+import { getMeetingGroups, scopeSessions, loadGroupChoices, groupSelectHtml } from './groups.js';
 import { db } from './firebase.js';
 import { categoryBadge, sessionBadge, statusBadge } from './app.js';
 import { msToDisplay, escHtml, dedupeParticipants } from './utils.js';
@@ -1226,7 +1226,7 @@ async function loadSessions() {
   ));
   allSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-  const groups = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  const groups = getMeetingGroups(getActiveChampionship(), allMeetings.find(m => m.id === selectedMeetingId), selectedCategory);
   if (!groups.includes(selectedGroup)) selectedGroup = groups[0] || '';
   if (groups.length) {
     const { groupByDriver, driverIds } = await loadGroupChoices(db, selectedMeetingId, selectedCategory);

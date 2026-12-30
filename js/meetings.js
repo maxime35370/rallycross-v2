@@ -11,6 +11,7 @@ import { seasonYears, rememberSeasonYear } from './seasons.js';
 import { requireAuth } from './auth.js';
 import { generateQrHtml, getSpectatorMeetingUrl } from './qrcode.js';
 import { getActiveChampionshipId, getActiveChampionship } from './context.js';
+import { getCategoryGroups, meetingGroupChoice, SPLIT } from './groups.js';
 import { buildSessionTemplates, planSessionSync, describeSessionDataLoss } from './meetingSessionsSync.js';
 
 // ─────────────────────────────────────────────────────────
@@ -113,6 +114,7 @@ async function saveMeeting(data) {
         categories: data.categories,
         nbMQ:       data.nbMQ,
         poleSide:   data.poleSide,
+        groupModes: data.groupModes,
       });
       logAudit('update', 'meeting', editingId, {
         label: `${data.location} ${data.date}`,
@@ -428,6 +430,9 @@ function renderView() {
             </div>
           </div>
 
+          <!-- Championnats séparés : ce qui se passe à CE meeting -->
+          <div class="form-group" id="mtg-groups" style="display:none"></div>
+
           <!-- Résumé des sessions qui seront créées -->
           <div class="mtg-sessions-preview card" id="mtg-sessions-preview">
             <div class="card-title">Sessions qui seront générées</div>
@@ -571,6 +576,35 @@ function updateSessionsPreview() {
 // ─────────────────────────────────────────────────────────
 // HELPERS MODAL
 // ─────────────────────────────────────────────────────────
+
+// Une ligne par catégorie cochée qui a plusieurs championnats.
+function renderGroupModes(modes) {
+  const box = document.getElementById('mtg-groups');
+  if (!box) return;
+  const champ = getActiveChampionship();
+  const meeting = { groupModes: modes };
+  const rows = getSelectedCategories()
+    .map(cat => ({ cat, groups: getCategoryGroups(champ, cat) }))
+    .filter(r => r.groups.length);
+  box.style.display = rows.length ? '' : 'none';
+  box.innerHTML = rows.map(({ cat, groups }) => {
+    const split = meetingGroupChoice(meeting, cat, groups) === SPLIT;
+    const options = [
+      ['single', 'Catégorie unique'],
+      [SPLIT, `Avec ${groups.slice(1).join(' et ')} (séparé après les manches)`],
+    ];
+    return `
+      <label class="form-label">Championnats — ${escHtml(cat)}</label>
+      <select class="form-select mtg-group-mode" data-cat="${escHtml(cat)}" aria-label="Championnats ${escHtml(cat)}">
+        ${options.map(([v, label]) => `<option value="${escHtml(v)}" ${(v === SPLIT) === split ? 'selected' : ''}>${escHtml(label)}</option>`).join('')}
+      </select>`;
+  }).join('');
+}
+
+function getGroupModes() {
+  return Object.fromEntries(Array.from(document.querySelectorAll('.mtg-group-mode'))
+    .map(sel => [sel.dataset.cat, sel.value]));
+}
 
 function getSelectedNbMQ() {
   const active = document.querySelector('.mtg-mq-btn.is-active');
@@ -719,6 +753,7 @@ function openAdd() {
   // Tout cocher par défaut
   document.querySelectorAll('#mtg-cat-grid input[type=checkbox]')
     .forEach(cb => cb.checked = true);
+  renderGroupModes({});
 
   setNbMQ(4);
   updateSessionsPreview();
@@ -745,6 +780,7 @@ function openEdit(id) {
   document.querySelectorAll('#mtg-cat-grid input[type=checkbox]').forEach(cb => {
     cb.checked = (m.categories || []).includes(cb.value);
   });
+  renderGroupModes(m.groupModes);
 
   setNbMQ(m.nbMQ || 4);
 
@@ -781,7 +817,7 @@ async function onSave() {
   if (cats.length === 0) { toast('Sélectionnez au moins une catégorie', 'error'); return; }
 
   const poleSide = document.querySelector('.mtg-pole-btn.is-active')?.dataset.side || 'droite';
-  const data = { date, location, year, nbMQ, categories: cats, poleSide };
+  const data = { date, location, year, nbMQ, categories: cats, poleSide, groupModes: getGroupModes() };
 
   const btn = document.getElementById('mtg-modal-save');
   btn.disabled = true;
@@ -876,7 +912,7 @@ function bindEvents() {
 
   // Cases catégories → mise à jour préview
   document.querySelectorAll('#mtg-cat-grid input[type=checkbox]').forEach(cb => {
-    cb.addEventListener('change', updateSessionsPreview);
+    cb.addEventListener('change', () => { renderGroupModes(getGroupModes()); updateSessionsPreview(); });
   });
 }
 

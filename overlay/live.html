@@ -544,7 +544,9 @@
 
     const reg = await resolveRegulation(ctrl.championshipId);
     if (!alive()) return;                       // 2e clic arrivé pendant l'attente → ce reload est périmé
-    setOverlayGroup(reg, ctrl.group);
+    const meeting = ctrl.meetingId ? await getDocById('meetings', ctrl.meetingId).catch(() => null) : null;
+    if (!alive()) return;
+    setOverlayGroup(reg, ctrl.group, meeting, ctrl.category);
     if (!reg || !ctrl.meetingId || !ctrl.category) {
       root.innerHTML = renderScene(ctrl.scene, { headerText: ctrl.headerText, category: ctrl.category, nextText: ctrl.nextText, countdownEnd: ctrl.countdownEnd });
       if (ctrl.scene === 'next-heat') startSimpleCd(ctrl);
@@ -555,7 +557,6 @@
     const session  = findSession(sessions, ctrl.sessionType, ctrl.sessionNum);
     const sLabel   = labelFor(ctrl.sessionType, ctrl.sessionNum);
     const catName  = catLabel(reg, ctrl.category);   // nom affichable (la requête utilise ctrl.category = id)
-    const meeting  = await getDocById('meetings', ctrl.meetingId).catch(() => null);
     // en-tête : texte saisi, sinon par défaut « Circuit · Catégorie · Phase »
     // Championnat séparé : nommé sur les phases finales et sur ses classements
     // (les manches, elles, se courent tous ensemble).

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getCategoryGroups, parseGroups, groupOf, scopeSessions, planGroupPhases } from '../js/groups.js';
+import { getCategoryGroups, parseGroups, groupOf, scopeSessions, planGroupPhases, getMeetingGroups, meetingInGroup } from '../js/groups.js';
 import { buildInterimFromData } from '../js/calc.js';
 
 const groups = ['WRX', 'Euro RX'];
@@ -76,5 +76,26 @@ describe('phases finales par groupe', () => {
   it('ne montre à un groupe que ses phases', () => {
     const all = [session('q1', 'MQ', 1), session('a', 'DF', 1, { group: 'WRX' }), session('b', 'DF', 1, { group: 'Euro RX' })];
     expect(scopeSessions(all, groups, 'Euro RX', choices, ids).map(s => s.id)).toEqual(['q1', 'b']);
+  });
+});
+
+describe('choix par meeting', () => {
+  const champ = { categories: [{ id: 'Supercar', groups: ['WRX', 'Euro RX'] }] };
+  const meeting = mode => ({ groupModes: mode ? { Supercar: mode } : {} });
+
+  it('ne sépare que les meetings marqués « séparés »', () => {
+    expect(getMeetingGroups(champ, meeting('split'), 'Supercar')).toEqual(['WRX', 'Euro RX']);
+    expect(getMeetingGroups(champ, meeting('single'), 'Supercar')).toEqual([]);
+    expect(getMeetingGroups(champ, meeting(), 'Supercar')).toEqual([]);
+  });
+
+  it('une catégorie unique ne compte que pour le premier championnat', () => {
+    expect(meetingInGroup(champ, meeting('single'), 'Supercar', 'Euro RX')).toBe(false);
+    expect(meetingInGroup(champ, meeting(), 'Supercar', 'WRX')).toBe(true);
+    expect(meetingInGroup(champ, meeting('split'), 'Supercar', 'Euro RX')).toBe(true);
+  });
+
+  it('ne change rien sans championnats séparés', () => {
+    expect(meetingInGroup(champ, meeting(), 'D3', '')).toBe(true);
   });
 });

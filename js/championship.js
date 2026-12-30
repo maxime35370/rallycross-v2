@@ -5,7 +5,7 @@
    Plus besoin de sauvegarder meetingStandings
 ═══════════════════════════════════════════════ */
 
-import { getCategoryGroups, scopeSessions, loadGroupChoices, groupOf, groupSelectHtml } from './groups.js';
+import { getCategoryGroups, getMeetingGroups, meetingInGroup, scopeSessions, loadGroupChoices, groupOf, groupSelectHtml } from './groups.js';
 import { db } from './firebase.js';
 import { toast } from './app.js';
 import { escHtml, dedupeParticipants } from './utils.js';
@@ -173,7 +173,10 @@ async function getMeetingPoints(meetingId) {
   ]);
   if (!sessions.length) return [];
 
-  const groups = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  // Championnats séparés : le meeting réunit les deux, ou un seul d'entre eux.
+  const meeting = allMeetings.find(m => m.id === meetingId);
+  if (!meetingInGroup(getActiveChampionship(), meeting, selectedCategory, selectedGroup)) return [];
+  const groups = getMeetingGroups(getActiveChampionship(), meeting, selectedCategory);
   let groupByDriver = {};
   if (groups.length) {
     const choices = await loadGroupChoices(db, meetingId, selectedCategory);
@@ -258,6 +261,11 @@ async function getMeetingPoints(meetingId) {
 // ─────────────────────────────────────────────────────────
 // CALCUL CLASSEMENT CHAMPIONNAT SAISON
 // ─────────────────────────────────────────────────────────
+
+/** Meetings qui comptent pour le championnat affiché. */
+function groupMeetings() {
+  return allMeetings.filter(m => meetingInGroup(getActiveChampionship(), m, selectedCategory, selectedGroup));
+}
 
 async function calcChampionship() {
   if (!selectedCategory || allMeetings.length === 0) return [];
@@ -393,7 +401,7 @@ async function renderChampionship() {
     return;
   }
 
-  if (allMeetings.length === 0) {
+  if (groupMeetings().length === 0) {
     content.innerHTML = `<div class="tim-placeholder"><div class="placeholder-icon">📅</div><div class="placeholder-title">Aucun meeting pour ${selectedYear}</div></div>`;
     return;
   }
@@ -411,7 +419,7 @@ async function renderChampionship() {
     // Le bareme par meeting inclut les ¼ de finale si le championnat en a.
     const hasQF = getActiveChampionship()?.sessionConfig?.QF?.enabled === true;
 
-    const meetingHeaders = allMeetings.map(m => {
+    const meetingHeaders = groupMeetings().map(m => {
       const d = m.date ? new Date(m.date).toLocaleDateString('fr-FR', { day:'2-digit', month:'2-digit' }) : '?';
       return `<th class="center chp-meeting-col" title="${escHtml(m.location)}">${d}<br><span class="chp-loc">${escHtml(m.location?.split(' ')[0] || '?')}</span></th>`;
     }).join('');
@@ -433,7 +441,7 @@ async function renderChampionship() {
             ${standings.map(d => {
               const pos = d.position;
               const posClass = pos === 1 ? 'chp-pos-1' : pos === 2 ? 'chp-pos-2' : pos === 3 ? 'chp-pos-3' : '';
-              const meetingCells = allMeetings.map(m => {
+              const meetingCells = groupMeetings().map(m => {
                 const pts = d.meetingPts[m.id];
                 return `<td class="center">${pts != null ? `<span class="chp-pts">${pts}</span>` : '<span class="chp-absent">—</span>'}</td>`;
               }).join('');
@@ -459,7 +467,7 @@ async function renderChampionship() {
         <span>·</span>
         <span>Pén. = points retirés du total saison (modifiable à tout moment)</span>
         <span>·</span>
-        <span>${allMeetings.length} meeting${allMeetings.length > 1 ? 's' : ''} · ${standings.length} pilote${standings.length > 1 ? 's' : ''}</span>
+        <span>${groupMeetings().length} meeting${groupMeetings().length > 1 ? 's' : ''} · ${standings.length} pilote${standings.length > 1 ? 's' : ''}</span>
       </div>
       <div id="chp-title-box"></div>
       <div id="chp-evo" class="chp-evo"></div>
@@ -503,7 +511,7 @@ function renderTitle() {
   if (!box) return;
   try {
     const scenarios = buildTitleScenarios({
-      standings: _lastStandings, meetings: allMeetings, regulation: _activeRegulation,
+      standings: _lastStandings, meetings: groupMeetings(), regulation: _activeRegulation,
     });
     box.innerHTML = renderTitleScenarios(scenarios);
   } catch (e) {
@@ -521,28 +529,28 @@ function renderTitle() {
 function renderEvolution() {
   const box = document.getElementById('chp-evo');
   if (!box) return;
-  if (!_lastStandings.length || !allMeetings.length) { box.innerHTML = ''; return; }
+  if (!_lastStandings.length || !groupMeetings().length) { box.innerHTML = ''; return; }
 
-  if (!_chartMeetingId || !allMeetings.some(m => m.id === _chartMeetingId)) {
-    _chartMeetingId = defaultChartMeetingId(_lastStandings, allMeetings);
+  if (!_chartMeetingId || !groupMeetings().some(m => m.id === _chartMeetingId)) {
+    _chartMeetingId = defaultChartMeetingId(_lastStandings, groupMeetings());
   }
 
   const isSeason = _chartScope === 'season';
   const data = isSeason
     ? buildSeasonEvolution({
         standings:  _lastStandings,
-        meetings:   allMeetings,
+        meetings:   groupMeetings(),
         regulation: _activeRegulation,
       })
     : buildWeekendEvolution({
         standings:  _lastStandings,
-        meetings:   allMeetings,
+        meetings:   groupMeetings(),
         meetingId:  _chartMeetingId,
         regulation: _activeRegulation,
         mode:       _chartMode,
       });
 
-  const meetingOptions = allMeetings.map(m => {
+  const meetingOptions = groupMeetings().map(m => {
     const d = m.date ? new Date(m.date).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) : '?';
     return `<option value="${escHtml(m.id)}" ${m.id === _chartMeetingId ? 'selected' : ''}>${d} — ${escHtml(m.location || '?')}</option>`;
   }).join('');
