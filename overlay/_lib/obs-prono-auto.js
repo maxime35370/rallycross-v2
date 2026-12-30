@@ -32,7 +32,7 @@
 
 import { watchQuery, getDocById, setDocMerged } from './obs-firebase.js';
 import { getSessions, getParticipants, getGroupChoices } from './obs-data.js';
-import { getCategoryGroups, groupOf } from '../../js/groups.js';
+import { getMeetingGroups, groupOf } from '../../js/groups.js';
 import { createPronostic, openPronostic, closePronostic } from './obs-pronostics.js';
 import { getProvider } from '../../js/providers/index.js';
 
@@ -360,7 +360,8 @@ export async function runAutoTick({ meetingId, category, championshipId, catName
         .map(p => ({ driverId: p.driverId, num: String(p.carNumber ?? ''), name: (p.lastName || '').trim() }));
 
       const champ = championshipId ? await getDocById('championships', championshipId) : null;
-      const groups = getCategoryGroups(champ, category);
+      const meeting = await getDocById('meetings', meetingId);
+      const groups = getMeetingGroups(champ, meeting, category);
       const choices = groups.length ? await getGroupChoices(meetingId, category) : null;
       const targets = stepTargets(step, nbMQ, catName, groups);
       const pronoIds = [];

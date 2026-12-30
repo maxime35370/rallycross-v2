@@ -17,7 +17,7 @@ import { mqPoints, qfPoints, dfPoints, finPoints, ecBonusPoints, calcStatusPoint
 import { getChampionshipConfig } from './settings.js';
 import { refreshSessionCache } from './sessionCache.js';
 import { mirrorResult, mirrorClearResult } from './rtdb.js';
-import { getCategoryGroups, scopeSessions, loadGroupChoices, groupOf } from './groups.js';
+import { getMeetingGroups, scopeSessions, loadGroupChoices, groupOf } from './groups.js';
 import { compareSessionResult, positionsFromResults, orderPilots } from './timingOrder.js';
 
 // ─────────────────────────────────────────────────────────
@@ -921,7 +921,7 @@ function renderSessionSelect() {
 // ─────────────────────────────────────────────────────────
 
 function categoryGroups() {
-  return getCategoryGroups(getActiveChampionship(), selectedCategory);
+  return getMeetingGroups(getActiveChampionship(), allMeetings.find(m => m.id === selectedMeetingId), selectedCategory);
 }
 
 async function loadGroups() {

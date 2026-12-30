@@ -477,7 +477,7 @@
   import { initFirebase, fsQuery, watchQuery, watchSessionResults, getDocById, watchDoc } from './_lib/obs-firebase.js';
   import { watchControl, setControl, sessionKey, DEFAULT_CONTROL } from './_lib/obs-control.js';
   import { getSessions, findSession, getGridOrder, getInterim, getParticipants, computePronoWinner, pronoWatchSessionIds, getQualifCutoff, getEcRank, getMqRank, getPhaseRank, getDriverStrength, setOverlayGroup, overlayGroup, getGroupChoices } from './_lib/obs-data.js';
-  import { getCategoryGroups, groupOf } from '../js/groups.js';
+  import { getMeetingGroups, groupOf } from '../js/groups.js';
   import { watchPronostics, watchVotes, createPronostic, updatePronostic, openPronostic, closePronostic, revealPronostic, deletePronostic, meetingVoteBilan, updateMeetingScores, updateSeasonTwitchScores, getTwitchProfile, archiveSeasonTwitchScores, listSeasonArchives } from './_lib/obs-pronostics.js';
   import { qrDataUrl, spectatorUrl } from './_lib/obs-qr.js';
   import { watchAutoStates, setAutoEnabled, forceAdvanceStep, runAutoTick } from './_lib/obs-prono-auto.js';
@@ -540,9 +540,11 @@
     document.querySelectorAll('#cats .b').forEach(b => b.onclick = () => { push({ category: b.dataset.cat }); paint(); renderPronoList(); loadPredictDrivers(); });
   }
   // Choix du championnat : seulement si la catégorie en sépare plusieurs.
+  // groupes à départager au meeting sélectionné (vide : un seul championnat)
+  const splitGroups = () => getMeetingGroups(champ, meetings.find(m => m.id === state.meetingId), state.category);
   function renderGroups() {
-    setOverlayGroup(champ, state.group);
-    const groups = getCategoryGroups(champ, state.category);
+    setOverlayGroup(champ, state.group, meetings.find(m => m.id === state.meetingId), state.category);
+    const groups = splitGroups();
     const current = overlayGroup(state.category);
     document.getElementById('groupRow').style.display = groups.length ? '' : 'none';
     const box = document.getElementById('groups');
@@ -704,7 +706,7 @@
     sessionDrivers = parts.slice().sort((a, b) => (Number(a.carNumber) || 0) - (Number(b.carNumber) || 0));
     // bandeau, fiche et duel : pilotes du championnat affiché
     predictDrivers = sessionDrivers;
-    const groups = getCategoryGroups(champ, state.category);
+    const groups = splitGroups();
     if (groups.length) {
       const { groupByDriver } = await getGroupChoices(state.meetingId, state.category).catch(() => ({ groupByDriver: {} }));
       const current = overlayGroup(state.category);
@@ -1308,7 +1310,7 @@
   }
   // Les demies et finales existent une fois par championnat : on note laquelle.
   function withGroup(target) {
-    const group = overlayGroup(state.category);
+    const group = splitGroups().length ? overlayGroup(state.category) : '';
     return group && ['QF', 'DF', 'FIN'].includes(target.sessionType) ? { ...target, group } : target;
   }
   // Manches et essais : tout le plateau court. Sinon : le championnat affiché.

@@ -7,14 +7,14 @@
    interimTiebreaker, interimPointsEnabled, sessionConfig).
 ═══════════════════════════════════════════════ */
 
-import { db, fsQuery } from './obs-firebase.js';
+import { db, fsQuery, getDocById } from './obs-firebase.js';
 import {
   calcInterimStandings, calcEcStandings, calcMqStandings, buildEcStandings,
   mqPoints, qfPoints, dfPoints, finPoints, interimPoints, calcStatusPoints,
 } from '../../js/calc.js';
 import { msToDisplay } from '../../js/utils.js';
 import { getCachedResults } from '../../js/sessionCache.js';
-import { getCategoryGroups, scopeSessions } from '../../js/groups.js';
+import { getCategoryGroups, meetingGroupChoice, SPLIT, scopeSessions } from '../../js/groups.js';
 
 // ─────────────────────────────────────────────────────────
 // HELPERS
@@ -36,9 +36,21 @@ let _groupReg = null, _group = '';
 const _choicesCache = new Map();   // meeting|cat → { at, promise }
 const CHOICES_TTL_MS = 30 * 1000;
 
-export function setOverlayGroup(regulation, group) {
+/** `meeting` : s'il ne réunit qu'un championnat, c'est celui-là qui s'affiche. */
+export function setOverlayGroup(regulation, group, meeting, category) {
   _groupReg = regulation;
-  _group = group || '';
+  const choice = meeting ? meetingGroupChoice(meeting, category, getCategoryGroups(regulation, category)) : null;
+  _group = choice && choice !== SPLIT ? choice : group || '';
+}
+
+const _meetingCache = new Map();   // id → { at, promise }
+function meetingDoc(id) {
+  const hit = _meetingCache.get(id);
+  if (hit && Date.now() - hit.at < CHOICES_TTL_MS) return hit.promise;
+  const promise = getDocById('meetings', id);
+  _meetingCache.set(id, { at: Date.now(), promise });
+  promise.catch(() => _meetingCache.delete(id));
+  return promise;
 }
 
 /** Championnat affiché pour cette catégorie ('' si elle n'en a qu'un). */
@@ -71,8 +83,11 @@ export async function getSessions(meetingId, category, group) {
   const sessions = await fsQuery('sessions', [['meetingId', '==', meetingId], ['category', '==', category]]);
   const groups = group === null ? [] : getCategoryGroups(_groupReg, category);
   if (!groups.length) return sessions;
-  const { groupByDriver, driverIds } = await getGroupChoices(meetingId, category);
   const chosen = groups.includes(group) ? group : overlayGroup(category);
+  // Meeting à un seul championnat : tout pour lui, rien pour l'autre.
+  const choice = meetingGroupChoice(await meetingDoc(meetingId), category, groups);
+  if (choice !== SPLIT) return choice === chosen ? sessions : [];
+  const { groupByDriver, driverIds } = await getGroupChoices(meetingId, category);
   return scopeSessions(sessions, groups, chosen, groupByDriver, driverIds);
 }
 

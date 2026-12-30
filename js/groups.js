@@ -7,6 +7,8 @@
    classement intermédiaire, ses phases finales et son championnat.
 
    Réglage : championnat > catégorie > `groups`.
+   Meeting : `groupModes[catégorie]` — 'split' pour les séparer après les
+   manches ; sinon catégorie unique, qui compte pour le premier groupe.
    Choix du pilote : document `engagements`, champ `group`.
    Phases finales : sessions QF/DF/FIN portant un champ `group`.
 ═══════════════════════════════════════════════ */
@@ -18,6 +20,29 @@ export function getCategoryGroups(championship, category) {
   const cat = championship?.categories?.find(c => (c.id || c.name) === category);
   const groups = (cat?.groups || []).filter(Boolean);
   return groups.length > 1 ? groups : [];
+}
+
+export const SPLIT = 'split';
+
+/**
+ * Ce qui se passe à un meeting : SPLIT, ou catégorie unique (le nom du
+ * premier groupe) ; null si la catégorie n'a qu'un championnat.
+ */
+export function meetingGroupChoice(meeting, category, groups) {
+  if (!groups.length) return null;
+  return meeting?.groupModes?.[category] === SPLIT ? SPLIT : groups[0];
+}
+
+/** Groupes à séparer à ce meeting ; vide s'il n'y a rien à séparer. */
+export function getMeetingGroups(championship, meeting, category) {
+  const groups = getCategoryGroups(championship, category);
+  return meetingGroupChoice(meeting, category, groups) === SPLIT ? groups : [];
+}
+
+/** Ce meeting compte-t-il pour le championnat de `group` ? */
+export function meetingInGroup(championship, meeting, category, group) {
+  const choice = meetingGroupChoice(meeting, category, getCategoryGroups(championship, category));
+  return choice === null || choice === SPLIT || choice === group;
 }
 
 /** « WRX, Euro RX » → ['WRX', 'Euro RX'] (sans doublons). */

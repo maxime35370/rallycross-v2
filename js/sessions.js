@@ -12,7 +12,7 @@ import { escHtml, sessionParticipantId } from './utils.js';
 import { seasonYears } from './seasons.js';
 import { getChampionshipConfig } from './settings.js';
 import { calcInterimStandings, finalGridOrder } from './calc.js';
-import { getCategoryGroups, scopeSessions, planGroupPhases, groupSelectHtml } from './groups.js';
+import { getMeetingGroups, scopeSessions, planGroupPhases, groupSelectHtml } from './groups.js';
 import { distributeIntoQF, getReserves } from './competition.js';
 import { getActiveChampionship, getActiveChampionshipId } from './context.js';
 import { invalidateSessionCache, refreshSessionCache } from './sessionCache.js';
@@ -97,7 +97,7 @@ async function loadSessions() {
 }
 
 function categoryGroups() {
-  return getCategoryGroups(getActiveChampionship(), selectedCategory);
+  return getMeetingGroups(getActiveChampionship(), allMeetings.find(m => m.id === selectedMeetingId), selectedCategory);
 }
 
 /** Restreint `allSessions` au championnat choisi, puis re-rend la liste. */
