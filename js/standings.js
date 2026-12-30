@@ -4,7 +4,7 @@
    Conforme règlement FFSA 2026
 ═══════════════════════════════════════════════ */
 
-import { getMeetingGroups, scopeSessions, loadGroupChoices, groupSelectHtml } from './groups.js';
+import { getCategoryGroups, getMeetingGroups, scopeSessions, loadGroupChoices } from './groups.js';
 import { db } from './firebase.js';
 import { categoryBadge, sessionBadge, statusBadge } from './app.js';
 import { msToDisplay, escHtml, dedupeParticipants } from './utils.js';
@@ -40,7 +40,9 @@ async function loadActiveRegulation() {
 // ─────────────────────────────────────────────────────────
 
 let allMeetings   = [];
-let allSessions   = [];
+let allSessions   = [];   // sessions du tableau en cours de rendu
+let rawSessions   = [];   // toutes les sessions du meeting + catégorie
+let groupChoices  = { groupByDriver: {}, driverIds: [] };  // cf. groups.js
 let unsubMeetings = null;
 let unsubSessions = null;
 
@@ -48,7 +50,6 @@ let selectedYear      = new Date().getFullYear();
 let selectedMeetingId = '';
 let selectedCategory  = '';
 let activeTab         = 'interim';
-let selectedGroup     = '';   // championnat affiché (cf. groups.js)
 
 const CATEGORIES = ['Supercar', 'Super1600', 'Division 5', 'Féminines', 'D3', 'D4'];
 
@@ -192,7 +193,6 @@ function renderView() {
         <option value="">— Catégorie —</option>
         ${getChampCategories().map(c => `<option value="${c}" ${c===selectedCategory?'selected':''}>${escHtml(c)}</option>`).join('')}
       </select>
-      <span id="std-group-slot"></span>
     </div>
 
     <div class="std-tabs" id="std-tabs" style="display:none">
@@ -254,11 +254,11 @@ async function renderTab() {
     switch (activeTab) {
       case 'ec':      await renderEcTab(content);      break;
       case 'mq':      await renderMqTab(content);      break;
-      case 'interim': await renderInterimTab(content); break;
+      case 'interim': await renderByGroup(content, renderInterimTab); break;
       case 'qf':      await renderQfTab(content);      break;
       case 'df':      await renderDfTab(content);      break;
       case 'fin':     await renderFinTab(content);     break;
-      case 'meeting': await renderMeetingTab(content); break;
+      case 'meeting': await renderByGroup(content, renderMeetingTab); break;
     }
   } catch (err) {
     console.error(err);
@@ -703,9 +703,9 @@ function pickTickStep(span, target) {
 
 // ← MODIFIÉ : calcul direct via calc.js — plus de bouton Sauvegarder,
 //   plus de checkInterimFreshness, plus de lecture/écriture interimStandings Firestore
-async function renderInterimTab(content) {
-  const standings  = await calcInterimStandings(db, allSessions, _activeRegulation);
-  const mqSessions = allSessions.filter(s => s.type === 'MQ').sort((a, b) => a.num - b.num);
+async function renderInterimTab(content, sessions = allSessions) {
+  const standings  = await calcInterimStandings(db, sessions, _activeRegulation);
+  const mqSessions = sessions.filter(s => s.type === 'MQ').sort((a, b) => a.num - b.num);
   const chI = getActiveChampionship();
   const ecEnabled = chI?.sessionConfig?.EC?.enabled !== false;
 
@@ -774,7 +774,7 @@ async function renderInterimTab(content) {
 // ─────────────────────────────────────────────────────────
 
 async function renderQfTab(content) {
-  const qfSessions = allSessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num);
+  const qfSessions = phaseSessions('QF');
   if (qfSessions.length === 0) {
     content.innerHTML = '<div class="std-empty">Pas de quarts de finale pour ce meeting</div>';
     return;
@@ -834,8 +834,57 @@ function renderQfTable(title, standings, qualPerQF) {
     </div>`;
 }
 
+const meetingSetToSplit = () => getMeetingGroups(getActiveChampionship(),
+  allMeetings.find(m => m.id === selectedMeetingId), selectedCategory).length > 0;
+
+/**
+ * Championnats à présenter séparément : le meeting est réglé ainsi, ou il a
+ * déjà des phases finales par championnat.
+ */
+function splitGroups() {
+  const groups = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  return meetingSetToSplit() || rawSessions.some(s => s.group) ? groups : [];
+}
+
+/** Un tableau par championnat, nommé ; un seul s'il n'y a rien à séparer. */
+async function renderByGroup(content, render) {
+  const groups = splitGroups();
+  if (!groups.length) { await render(content); return; }
+
+  const boxes = [];
+  if (!meetingSetToSplit()) {
+    const note = document.createElement('div');
+    note.className = 'std-note';
+    note.textContent = '⚠️ Ce meeting est réglé en « catégorie unique » : le classement Championnat ne le séparera pas. Modifiez le meeting pour choisir « séparé après les manches ».';
+    boxes.push(note);
+  }
+  for (const group of groups) {
+    const sessions = scopeSessions(rawSessions, groups, group, groupChoices.groupByDriver, groupChoices.driverIds);
+    const box = document.createElement('div');
+    await render(box, sessions);
+    const title = document.createElement('div');
+    title.className = 'std-section-title';
+    const marked = sessions.some(x => x.groupMembers?.length);
+    title.textContent = marked ? group : `${group} — aucun pilote marqué « ${group} » dans les engagements`;
+    boxes.push(title, box);
+  }
+  content.replaceChildren(...boxes);
+}
+
+/**
+ * Phases d'un type, championnat après championnat (ordre du réglage) : chacun
+ * les siennes, nommées, quel que soit le championnat choisi en haut.
+ */
+function phaseSessions(type) {
+  const order = getCategoryGroups(getActiveChampionship(), selectedCategory);
+  return rawSessions.filter(s => s.type === type).sort((a, b) =>
+    order.indexOf(a.group) - order.indexOf(b.group) || (a.num ?? 0) - (b.num ?? 0));
+}
+
+const phaseTitle = (base, session) => session.group ? `${base} — ${session.group}` : base;
+
 async function renderDfTab(content) {
-  const dfSessions = allSessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
+  const dfSessions = phaseSessions('DF');
   if (dfSessions.length === 0) {
     content.innerHTML = `<div class="tim-placeholder"><div class="placeholder-title">Aucune demi-finale</div></div>`;
     return;
@@ -843,25 +892,28 @@ async function renderDfTab(content) {
   let html = '';
   for (const df of dfSessions) {
     const standings = await calcPhaseStandings(df);
-    html += renderPhaseTable(`Demi-finale ${df.num}`, standings);
+    html += renderPhaseTable(phaseTitle(`Demi-finale ${df.num}`, df), standings);
   }
   content.innerHTML = html;
 }
 
 async function renderFinTab(content) {
-  const finSession = allSessions.find(s => s.type === 'FIN');
-  if (!finSession) {
+  const finSessions = phaseSessions('FIN');
+  if (!finSessions.length) {
     content.innerHTML = `<div class="tim-placeholder"><div class="placeholder-title">Aucune finale</div></div>`;
     return;
   }
-  const standings = await calcPhaseStandings(finSession);
-  content.innerHTML = renderPhaseTable('Finale', standings);
+  let html = '';
+  for (const fin of finSessions) {
+    html += renderPhaseTable(phaseTitle('Finale', fin), await calcPhaseStandings(fin));
+  }
+  content.innerHTML = html;
 }
 
 function renderPhaseTable(title, standings) {
   return `
     <div class="std-section">
-      <div class="std-section-title">${title}</div>
+      <div class="std-section-title">${escHtml(title)}</div>
       <div class="table-wrap">
         <table>
           <thead><tr>
@@ -891,21 +943,21 @@ function renderPhaseTable(title, standings) {
     </div>`;
 }
 
-async function renderMeetingTab(content) {
+async function renderMeetingTab(content, sessions = allSessions) {
   const champ = getActiveChampionship();
   const mode = champ?.meetingClassificationMode || 'points';
 
   if (mode === 'cascade') {
-    await renderMeetingCascade(content);
+    await renderMeetingCascade(content, sessions);
   } else {
-    await renderMeetingPoints(content);
+    await renderMeetingPoints(content, sessions);
   }
 }
 
 // ─── Mode POINTS (FFSA) ─────────────────────────────────
-async function renderMeetingPoints(content) {
-  const finSession = allSessions.find(s => s.type === 'FIN');
-  const dfSessions = allSessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
+async function renderMeetingPoints(content, sessions = allSessions) {
+  const finSession = sessions.find(s => s.type === 'FIN');
+  const dfSessions = sessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
   const champ = getActiveChampionship();
   const qfEnabled = champ?.sessionConfig?.QF?.enabled;
 
@@ -931,7 +983,7 @@ async function renderMeetingPoints(content) {
     parts.forEach(p => dfParticipantIds.add(p.driverId));
   }
 
-  const interimStandings = await calcInterimStandings(db, allSessions, _activeRegulation);
+  const interimStandings = await calcInterimStandings(db, sessions, _activeRegulation);
   const interimData = interimStandings
     .filter(r => !dfParticipantIds.has(r.driverId) && !finalistIds.has(r.driverId));
 
@@ -968,7 +1020,7 @@ async function renderMeetingPoints(content) {
   // QF points if enabled
   const qfPtsMap = {};
   if (qfEnabled) {
-    const qfSessions = allSessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num);
+    const qfSessions = sessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num);
     for (const qf of qfSessions) {
       const rows = await calcPhaseStandings(qf);
       rows.forEach(r => {
@@ -1044,7 +1096,7 @@ async function renderMeetingPoints(content) {
 }
 
 // ─── Mode CASCADE (FIA) ─────────────────────────────────
-async function renderMeetingCascade(content) {
+async function renderMeetingCascade(content, sessions = allSessions) {
   const champ = getActiveChampionship();
   const sc = champ?.sessionConfig || {};
   const qfEnabled = sc.QF?.enabled;
@@ -1056,9 +1108,9 @@ async function renderMeetingCascade(content) {
   const fs = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
 
   // Fetch all phase results
-  const finSession = allSessions.find(s => s.type === 'FIN');
-  const dfSessions = allSessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
-  const qfSessions = qfEnabled ? allSessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num) : [];
+  const finSession = sessions.find(s => s.type === 'FIN');
+  const dfSessions = sessions.filter(s => s.type === 'DF').sort((a, b) => a.num - b.num);
+  const qfSessions = qfEnabled ? sessions.filter(s => s.type === 'QF').sort((a, b) => a.num - b.num) : [];
 
   // Finale results (sorted by position)
   let finResults = [];
@@ -1093,7 +1145,7 @@ async function renderMeetingCascade(content) {
   }
 
   // Interim MQ ranking
-  const interimRanking = await calcInterimStandings(db, allSessions, _activeRegulation);
+  const interimRanking = await calcInterimStandings(db, sessions, _activeRegulation);
 
   // Detect forfaits: participants in a phase session who have no result
   const forfaits = { fin: [], df: [], qf: [] };
@@ -1224,23 +1276,12 @@ async function loadSessions() {
     where('category',  '==', selectedCategory),
     orderBy('order', 'asc')
   ));
-  allSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  rawSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  allSessions = rawSessions;
 
-  const groups = getMeetingGroups(getActiveChampionship(), allMeetings.find(m => m.id === selectedMeetingId), selectedCategory);
-  if (!groups.includes(selectedGroup)) selectedGroup = groups[0] || '';
-  if (groups.length) {
-    const { groupByDriver, driverIds } = await loadGroupChoices(db, selectedMeetingId, selectedCategory);
-    allSessions = scopeSessions(allSessions, groups, selectedGroup, groupByDriver, driverIds);
-  }
-  const slot = document.getElementById('std-group-slot');
-  if (slot) {
-    slot.innerHTML = groupSelectHtml('std-group', groups, selectedGroup);
-    slot.querySelector('select')?.addEventListener('change', async e => {
-      selectedGroup = e.target.value;
-      await loadSessions();
-      renderTab();
-    });
-  }
+  groupChoices = splitGroups().length
+    ? await loadGroupChoices(db, selectedMeetingId, selectedCategory)
+    : { groupByDriver: {}, driverIds: [] };
 }
 
 // ─────────────────────────────────────────────────────────

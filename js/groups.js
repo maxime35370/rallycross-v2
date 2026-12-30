@@ -112,6 +112,20 @@ export function planGroupPhases(sessions, groups) {
   return { toUpdate, toCreate };
 }
 
+/**
+ * Ordre d'une liste de sessions : essais et manches tels quels, puis les phases
+ * finales par type, championnat et numéro (les ½ d'un championnat ensemble).
+ */
+export function sortByGroup(sessions, groups) {
+  if (!sessions.some(s => s.group)) return sessions;
+  const rank = s => [PHASES.indexOf(s.type), groups.indexOf(s.group), s.num ?? 0];
+  const phases = sessions.filter(s => PHASES.includes(s.type)).sort((a, b) => {
+    const x = rank(a), y = rank(b);
+    return (x[0] - y[0]) || (x[1] - y[1]) || (x[2] - y[2]);
+  });
+  return [...sessions.filter(s => !PHASES.includes(s.type)), ...phases];
+}
+
 /** Choix de groupe des engagés d'un meeting + catégorie. */
 export async function loadGroupChoices(db, meetingId, category) {
   const out = { groupByDriver: {}, driverIds: [] };
